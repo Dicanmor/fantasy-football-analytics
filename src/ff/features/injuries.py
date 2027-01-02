@@ -447,10 +447,16 @@ def player_risk(
 
 
 # --------------------------------------------------------------------------- CLI
-def build_all(season: int) -> dict[str, pl.DataFrame]:
-    """Run the whole injury pipeline. Returns episodes, log, rec, control, risk, directory."""
+def build_all(season: int, as_of: tuple[int, int] | None = None) -> dict[str, pl.DataFrame]:
+    """Run the whole injury pipeline. Returns episodes, log, rec, control, risk, directory.
+
+    ``as_of`` = (season, week) keeps only what was known before that week's games (that week's injury report and
+    rosters, results of earlier weeks), for backtests without look-ahead."""
     rw = load_raw("rosters_weekly")
     injuries = load_raw("injuries")
+    if as_of is not None:
+        known = pl.col("season") * 100 + pl.col("week") <= as_of[0] * 100 + as_of[1]
+        rw, injuries = rw.filter(known), injuries.filter(known)
     directory = player_directory(rw)
     episodes = build_episodes(
         injury_signals(injuries, rw), team_game_index(load_raw("schedules")), directory
@@ -459,6 +465,8 @@ def build_all(season: int) -> dict[str, pl.DataFrame]:
 
     log = build_game_log(load_raw("snap_counts"), load_raw("players"), load_raw("player_stats"))
     log = log.join(directory.select("gsis_id"), on="gsis_id", how="semi")  # skill positions only
+    if as_of is not None:
+        log = log.filter(pl.col("key") < as_of[0] * 100 + as_of[1])
     episodes = merge_gapped_episodes(episodes, log)
 
     return {

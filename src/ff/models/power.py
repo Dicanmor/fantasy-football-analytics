@@ -41,15 +41,21 @@ def values_for_league(
     replacement: dict[str, float],
     adjust: dict[str, float] | None = None,
     team_adjust: dict[str, float] | None = None,
+    now_until: int = 0,
 ) -> dict[str, dict]:
     """Re-derive ppg / value with the user's adjustments (ppg delta per player, % per team) and the league's
-    replacement levels. Returns new dicts; the input is not modified."""
+    replacement levels. ``value`` adds P(plays) x max(0, ppg - replacement) over every game left (``wk``), ``now`` only
+    over the weeks before ``now_until``. Returns new dicts; the input is not modified."""
     adjust, team_adjust = adjust or {}, team_adjust or {}
     out = {}
     for pid, p in players.items():
-        ppg = max(0.0, (p["ppg"] + adjust.get(pid, 0.0)) * (1 + team_adjust.get(p["team"], 0.0) / 100))
+        add, mult = adjust.get(pid, 0.0), 1 + team_adjust.get(p["team"], 0.0) / 100
         repl = replacement.get(p["pos"], 0.0)
-        out[pid] = {**p, "ppg": ppg, "value": max(0.0, (ppg - repl) * p["exp_games"])}
+        over = [(w, max(0.0, (q + add) * mult - repl) * g) for w, q, g in p["wk"]]
+        out[pid] = {
+            **p, "ppg": max(0.0, (p["ppg"] + add) * mult), "value": sum(v for _, v in over),
+            "now": sum(v for w, v in over if w < now_until),
+        }
     return out
 
 

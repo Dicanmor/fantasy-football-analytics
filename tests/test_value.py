@@ -2,7 +2,8 @@ import polars as pl
 import pytest
 
 from ff.league import League
-from ff.models.value import expected_remaining_absence, load_adjustments, project_ppg, remaining_games
+from ff.models.context import weekly_out
+from ff.models.value import load_adjustments, project_ppg, remaining_games
 
 
 def test_season_boost_ramps_up_over_a_players_first_games_this_season():
@@ -37,6 +38,11 @@ def test_remaining_games_skips_the_bye():
                           "home_team": ["AAA"] * 4, "away_team": ["ZZZ"] * 4})
     r = remaining_games(sched, (2025, 2))
     assert r.filter(pl.col("team") == "AAA")["remaining"].item() == 3  # weeks 2, 4, 5 (week 3 = bye, week 1 played)
+
+
+def expected_remaining_absence(eps, k, season, injury=None):
+    """Expected games still to miss = the sum of the weekly out-probabilities."""
+    return sum(weekly_out(eps, k, season, 18, injury=injury))
 
 
 def _log(rows):

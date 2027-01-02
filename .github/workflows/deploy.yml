@@ -36,7 +36,7 @@ jobs:
           key: raw-${{ github.run_id }}
           restore-keys: raw-
       # The value model does not need play-by-play, so skip the big dataset.
-      - run: ff-download --datasets player_stats snap_counts rosters_weekly injuries schedules players ff_opportunity team_stats pbp ngs_receiving ftn_charting
+      - run: ff-download --datasets player_stats snap_counts rosters_weekly injuries schedules players ff_opportunity team_stats pbp ngs_receiving ftn_charting depth_charts ff_playerids ff_rankings
       - run: python -m ff.models.value
       # Sleeper only exposes the CURRENT injury label, so each run records the changes in data/history (see README).
       - name: Commit injury label history

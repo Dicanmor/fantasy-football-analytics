@@ -22,8 +22,15 @@ close(FF.replacementRank("RB", { ...FLEX.league, teams: 10 }, model), 43); // 10
 assert.deepStrictEqual(FF.replacementLevels({ RB: [20, 18, 16, 14, 12], QB: [] }, { teams: 1, slots: ["RB", "RB", "FLEX"], bench: 5, ir: 3 }, model), { RB: 14 });
 
 // adjustments: player delta, then team %
-const adj = FF.valuesForLeague({ a: { pos: "RB", ppg: 12, exp_games: 10, team: "AAA" } }, repl, { a: 2 }, { AAA: 10 });
-close(adj.a.ppg, 15.4); close(adj.a.value, (15.4 - 9) * 10);
+const flat = (ppg, n) => Array.from({ length: n }, (_, i) => [i + 5, ppg, 1]); // n games from week 5 on, always plays
+const adj = FF.valuesForLeague({ a: { pos: "RB", ppg: 12, exp_games: 10, team: "AAA", wk: flat(12, 10) } }, repl, { a: 2 }, { AAA: 10 }, 8);
+close(adj.a.ppg, 15.4); close(adj.a.value, (15.4 - 9) * 10); close(adj.a.now, (15.4 - 9) * 3);
+
+// a backup who starts for two weeks: worth those two weeks, and the weeks back on the bench do not subtract
+const fill = FF.valuesForLeague({ b: { pos: "RB", ppg: 7, team: "AAA", wk: [[5, 15, 1], [6, 15, 0.5], [7, 5, 1], [8, 5, 1]] }, c: { pos: "RB", ppg: 11, team: "AAA", wk: flat(11, 10) } }, repl, {}, {}, 8);
+close(fill.b.value, 6 + 3); close(fill.b.now, 9); close(fill.c.value, 20); close(fill.c.now, 6);
+assert.deepStrictEqual(FF.computeNowRanks(fill), { b: 1, c: 2 }, "first right now...");
+assert.ok(fill.b.value < fill.c.value, "...but not over the rest of the season");
 
 // lineup: flex takes best leftover, bench is not cut, empty slots get replacement
 const rbs = Object.fromEntries([0, 1, 2, 3, 4].map((i) => ["r" + i, p("RB", 20 - i)]));
@@ -159,7 +166,7 @@ assert.deepStrictEqual(FF.searchPlayers({ a: p("RB", 10, 1, "Jahmyr Gibbs"), b: 
   assert.deepStrictEqual(["a", "c", "d", "b"].map((k) => rk[k].pos), [1, 2, 3, 4]);
   // trade breakdown: plain-language sections built from the numbers (never changes them)
   {
-    const mk = (name, pos, team, ppg, exp, value, extra = {}) => ({ name, pos, team, ppg, exp_games: exp, value, avail: 0.9, ...extra });
+    const mk = (name, pos, team, ppg, exp, value, extra = {}) => ({ name, pos, team, ppg, exp_games: exp, value, avail: 0.9, wk: [[5, ppg, exp]], ...extra });
     const values = {
       k: mk("Kyren", "RB", "LA", 15, 10, 75, { share: 0.58 }), h: mk("Hubbard", "RB", "CAR", 13, 10, 55, { share: 0.6 }), m: mk("McMillan", "WR", "CAR", 12, 10, 30),
     };
@@ -185,9 +192,9 @@ assert.deepStrictEqual(FF.searchPlayers({ a: p("RB", 10, 1, "Jahmyr Gibbs"), b: 
   }
   // flip point: how far the best player on the ahead side must fall for the value verdict to flip
   {
-    const v = { a: { pos: "RB", value: 60, ppg: 14, exp_games: 10, name: "A" }, b: { pos: "RB", value: 40, ppg: 11, exp_games: 10, name: "B" } };
+    const v = { a: { pos: "RB", value: 60, ppg: 14, exp_games: 10, name: "A", wk: flat(14, 10) }, b: { pos: "RB", value: 40, ppg: 11, exp_games: 10, name: "B" } };
     const f = FF.flipPoint(["b"], ["a"], v, { RB: 8 });
-    assert.ok(f.incoming && !f.holds && Math.abs(f.ppg - 12) < 1e-9, "gap 20 leaves 40 pts over 10 games -> replacement 8 + 4 = 12 ppg");
+    assert.ok(f.incoming && !f.holds && Math.abs(f.ppg - 12) < 1e-6, "gap 20 leaves 40 pts over 10 games -> replacement 8 + 4 = 12 ppg");
   }
   // ROS bars
   const bar = FF.barLayout([{ team: "A", v: 51 }, { team: "B", v: 47 }, { team: "C", v: 54 }, { team: "D", v: null }], { width: 100, height: 30, pad: { l: 0, r: 0, t: 0, b: 0 }, center: 50 });

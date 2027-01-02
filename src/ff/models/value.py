@@ -334,7 +334,7 @@ def availability(
 
 
 # --------------------------------------------------------------------------- week by week
-def weekly_plan(players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, str]) -> pl.DataFrame:
+def weekly_plan(players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, str], as_of_week: int) -> pl.DataFrame:
     """Projected PPG and P(plays) for every remaining team week, with teammates' absences priced in.
 
     Adds ``wk_ppg`` and ``wk_play`` (lists aligned with ``weeks``), ``ctx_ppg`` (average correction over the next
@@ -363,7 +363,7 @@ def weekly_plan(players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, st
             ppg.append(max(0.0, p["proj_ppg"] + (d["d_ppg"] if d else 0.0)))
             miss = p["base_miss_rate"] * MISS_RAMP[min(n, len(MISS_RAMP) - 1)]
             play.append((1 - out) * (1 - miss) * rate)
-            if w < weeks[0] + NOW_WEEKS and d:
+            if w < as_of_week + NOW_WEEKS and d:
                 now.append(d)
                 because += [names.get(j, j) for j in d["because"] if names.get(j, j) not in because]
                 if role >= 0.5 if d["start"] is not None else role >= 1:
@@ -453,7 +453,7 @@ def _adjustments_frame() -> tuple[pl.DataFrame, pl.DataFrame]:
     return by_id, by_name
 
 
-def _score(players: pl.DataFrame) -> pl.DataFrame:
+def _score(players: pl.DataFrame, as_of_week: int) -> pl.DataFrame:
     """Manual adjustments, expected games, availability and the two values (needs ``weeks``, ``wk_ppg``, ``wk_play``
     and ``replacement_ppg``).
 
@@ -478,7 +478,7 @@ def _score(players: pl.DataFrame) -> pl.DataFrame:
         ppg = sum(q * g for _, q, g in wk) / games if games > 1e-9 else p["proj_ppg"] + p["adj_ppg"]
         over = [(w, max(0.0, q - p["replacement_ppg"]) * g) for w, q, g in wk]
         rows.append((ppg, games, (ppg - p["replacement_ppg"]) * games, sum(v for _, v in over),
-                     sum(v for w, v in over if w < wk[0][0] + NOW_WEEKS)))
+                     sum(v for w, v in over if w < as_of_week + NOW_WEEKS)))
     f = pl.Float64
     scored = pl.DataFrame(rows, orient="row", schema={"final_ppg": f, "exp_games": f, "vorp": f, "value": f, "value_now": f})
     return players.hstack(scored).with_columns(
@@ -555,13 +555,13 @@ def build_player_values(
         out = {g: c for g, c in players.select("gsis_id", "out_curve").iter_rows() if max(c) > 0}
         team_weeks = {t: w for t, w in players.select("team", "weeks").unique("team").iter_rows() if w}
         deltas = context_deltas(players, games, out, team_weeks, as_of, depth=depth_ranks(as_of, schedules))
-    players = _score(weekly_plan(players, deltas, dict(rw.select("gsis_id", "full_name").drop_nulls().iter_rows())))
+    players = _score(weekly_plan(players, deltas, dict(rw.select("gsis_id", "full_name").drop_nulls().iter_rows()), week), week)
     special = special.with_columns(
         wk_ppg=pl.struct("weeks", "proj_ppg").map_elements(lambda x: [x["proj_ppg"]] * len(x["weeks"] or []), return_dtype=pl.List(pl.Float64)),
         wk_play=pl.col("weeks").map_elements(lambda w: [1.0] * len(w), return_dtype=pl.List(pl.Float64)),
         ctx_ppg=pl.lit(0.0), ctx_car=pl.lit(0.0), ctx_tgt=pl.lit(0.0), ctx_because=pl.lit([], dtype=pl.List(pl.String)),
     )
-    special = _score(special).with_columns(tier=pl.lit(0, dtype=pl.Int32))
+    special = _score(special, week).with_columns(tier=pl.lit(0, dtype=pl.Int32))
 
     # ---- context: matchup + role
     mu = matchup_scores(as_of)
@@ -596,12 +596,20 @@ _OUT_COLS = [
 ]
 
 
-def _model_constants() -> dict:
+def _model_constants(as_of: tuple[int, int]) -> dict:
     return {
         "slot_eligible": {k: list(v) for k, v in SLOT_ELIGIBLE.items()},
         "flex_share": FLEX_SHARE, "bench_share": BENCH_SHARE, "kd_depth": KD_DEPTH,
+        "now_until": as_of[1] + NOW_WEEKS,  # "value now" counts the weeks before this one
         "matchup": {"favorable": MATCHUP_FAVORABLE, "tough": MATCHUP_TOUGH},
     }
+
+
+def _status(x: dict) -> str | None:
+    """Label for the site: the NFL report first, then IR, then Sleeper's Out/Doubtful if the report is still silent."""
+    if x["report_status"] or x["status"] in IR_STATUSES:
+        return x["report_status"] or "IR"
+    return x["sl_status"] if x["sl_status"] in ("Out", "Doubtful") and x["last_practice"] != "Full" else None
 
 
 def export_site_data(
@@ -619,14 +627,19 @@ def export_site_data(
     payload = {
         "as_of": {"season": as_of[0], "week": as_of[1]},
         "default_league": {"teams": league.teams, "slots": list(league.slots), "bench": league.bench, "ir": league.ir},
-        "model": _model_constants(),
+        "model": _model_constants(as_of),
         "pools": pools,
         "players": {
             str(x["sleeper_id"]): {
                 "name": x["full_name"], "pos": x["position"], "team": x["team"], "age": x["age"],
                 "ppg": r(x["final_ppg"] if "final_ppg" in x else x["proj_ppg"]),
                 "avail": r(x["availability"]), "exp_games": r(x["exp_games"], 1), "remaining": x["remaining"],
-                "value": r(x["value"], 1), "status": x["report_status"] or ("IR" if x["status"] in IR_STATUSES else None),
+                "value": r(x["value"], 1), "now": r(x["value_now"], 1),
+                # [week, ppg, P(plays)] for every game left: the browser recomputes both values from it
+                "wk": [[w, r(q + x["adj_ppg"]), r(g)] for w, q, g in zip(x["weeks"] or [], x["wk_ppg"] or [], x["wk_play"] or [])],
+                **({"ctx": {"d": r(x["ctx_ppg"], 1), "car": r(x["ctx_car"], 1), "tgt": r(x["ctx_tgt"], 1), "who": x["ctx_because"]}}
+                   if abs(x["ctx_ppg"]) >= 0.5 else {}),  # teammates' absences (or returns) moved his projection
+                "status": _status(x),
                 # Whether he practiced in the MOST RECENT practice report (Full/Limited/Did Not Participate) -
                 # for every player, hurt or not. Deliberately NOT a return-date guess (that number was pulled:
                 # on a thin per-injury sample, especially for an IR stint with no weekly report history, the
@@ -772,7 +785,8 @@ def main(argv: list[str] | None = None) -> None:
     active = current_roster(load_raw("rosters_weekly"), as_of)
     tables = build_all(as_of[0])
     proj_by_sid = {
-        r["sleeper_id"]: r["final_ppg"] for r in players.iter_rows(named=True) if r["sleeper_id"]
+        r["sleeper_id"]: {w: q + r["adj_ppg"] for w, q in zip(r["weeks"] or [], r["wk_ppg"] or [])}
+        for r in players.iter_rows(named=True) if r["sleeper_id"]
     }
     export_weekly_log(
         active, tables["log"], load_raw("schedules"), load_raw("player_stats", seasons=[as_of[0]]), as_of,

@@ -57,7 +57,8 @@ def test_replacement_and_adjustments():
     pools = {"RB": [20, 18, 16, 14, 12, 10, 8, 6, 4], "QB": [25, 20]}
     repl = replacement_levels(pools, League(teams=1, slots=("QB", "RB", "RB", "FLEX")))
     assert repl["RB"] == 14  # rank round(1 x (2 starters + 0.45 flex share + 1.8 bench share)) = 4 -> 4th best PPG
-    players = {"a": {"ppg": 12.0, "exp_games": 10, "pos": "RB", "team": "AAA"}}
+    players = {"a": {"ppg": 12.0, "exp_games": 10, "pos": "RB", "team": "AAA",
+                     "wk": [[w, 12.0, 1.0] for w in range(1, 11)]}}
     v = values_for_league(players, {"RB": 9.0}, adjust={"a": 2.0}, team_adjust={"AAA": 10})
     assert v["a"]["ppg"] == pytest.approx(15.4) and v["a"]["value"] == pytest.approx((15.4 - 9) * 10)
     assert players["a"]["ppg"] == 12.0  # input untouched

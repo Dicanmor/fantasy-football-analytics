@@ -65,7 +65,8 @@
 
   function recompute() {
     state.repl = FF.replacementLevels(DATA.pools, state.league, MODEL);
-    state.values = FF.valuesForLeague(DATA.players, state.repl, state.adj.players, state.adj.teams);
+    state.values = FF.valuesForLeague(DATA.players, state.repl, state.adj.players, state.adj.teams, MODEL.now_until);
+    state.nowRanks = FF.computeNowRanks(state.values);
     state.ctx = { elig: MODEL.slot_eligible, repl: state.repl, league: state.league };
     state.ranks = FF.computeRanks(state.values);
     state.tiers = FF.computeTiers(state.values);
@@ -93,6 +94,15 @@
     if (p.mate) t += ` · shares with ${p.mate} (${pct(p.mate_share)})`;
     return t;
   }
+  /* Why his projection moved with his teammates' absences (or returns): the numbers behind the "Now" value. */
+  function contextText(p) {
+    const c = p.ctx;
+    if (!c) return null;
+    const work = [["carries", c.car], ["targets", c.tgt]].filter(([, v]) => Math.abs(v) >= 0.5).map(([k, v]) => `${signed(v)} ${k}`).join(", ");
+    const who = c.who && c.who.length ? `${c.who.join(" and ")} out` : c.d > 0 ? "Teammates out" : "Teammates back";
+    return `Next ${DATA.model.now_until - DATA.as_of.week} weeks: ${c.d > 0 ? who : "teammates back"} → ${signed(c.d)} ppg${work ? ` (${work} a game)` : ""}`;
+  }
+  const NOW_TITLE = "Value now: points above replacement over the next 3 weeks only. Value: over the rest of the season (trades use this one).";
   /* Whether he practiced in the MOST RECENT practice report — for every player, not just hurt ones.
    * Deliberately just this fact and nothing guessed from it: we used to show a specific "games until he's
    * back" estimate, but on a thin per-injury sample (especially a player who went straight to IR with no
@@ -126,7 +136,8 @@
     const tier = state.tiers[id];
     return el("span", { class: "ranks" },
       el("span", { class: "tag rk", title: "Overall rank among rostered players" }, `#${r.overall} ovr`),
-      el("span", { class: "tag rk", title: `Rank among ${p.pos}s` }, FF.posLabel(p.pos, r.pos)),
+      el("span", { class: "tag rk", title: `Rank among ${p.pos}s, rest of season` }, FF.posLabel(p.pos, r.pos)),
+      state.nowRanks[id] && state.nowRanks[id] !== r.pos ? el("span", { class: "tag rk now", title: NOW_TITLE }, `Now ${FF.posLabel(p.pos, state.nowRanks[id])}`) : null,
       tier ? el("span", { class: "tag tier tier-" + tier, title: TIER_TITLE }, "Tier " + tier) : null);
   }
 
@@ -190,14 +201,16 @@
       el("div", { class: "stats" },
         el("div", { class: "stat" }, el("span", { class: "muted small", text: "Proj PPG" }), el("b", { text: fmt(p.ppg) })),
         el("div", { class: "stat" }, el("span", { class: "muted small", text: "Exp. games" }), el("b", { text: fmt(p.exp_games) }), el("span", { class: "muted small", text: `${Math.round(p.avail * 100)}% availability` })),
-        el("div", { class: "stat" }, el("span", { class: "muted small", text: "Value" }), el("b", { text: fmt(p.value, 0) + " pts" }), el("span", { class: "muted small", text: "over replacement" }))),
+        el("div", { class: "stat" }, el("span", { class: "muted small", text: "Value" }), el("b", { text: fmt(p.value, 0) + " pts" }), el("span", { class: "muted small", text: "over replacement" })),
+        el("div", { class: "stat", title: NOW_TITLE }, el("span", { class: "muted small", text: "Value now" }), el("b", { text: fmt(p.now, 0) + " pts" }), el("span", { class: "muted small", text: "next 3 weeks" }))),
+      contextText(p) ? el("p", { class: "ctx strong", text: contextText(p) }) : null,
       roleText(p) ? el("p", { class: "ctx", text: roleText(p) }) : null,
       el("p", { class: "ctx", text: practiceText(p) }),
       injuryText(p) ? el("p", { class: "ctx", text: injuryText(p) }) : null,
       sampleText(p) ? el("p", { class: "ctx", text: sampleText(p) }) : null,
       nearReplacement(p) ? el("p", { class: "ctx", text: replText(p) }) : null,
       p.opp ? el("p", { class: "ctx", text: `This week: vs ${p.opp}, matchup score ${p.mu}/100 for ${p.pos}s (100 = easiest defense)` }) : null,
-      el("p", { class: "muted small", text: "PPG is a recency-weighted average of his own games (current season weighted heaviest); it is not a week-by-week box score." }));
+      el("p", { class: "muted small", text: "PPG is a recency-weighted average of his own games (current season weighted heaviest), corrected for teammates who are out or coming back." }));
   }
   async function openPlayerCard(id, tab = "summary") {
     const p = state.values[id];
@@ -223,7 +236,7 @@
       rows
         ? weeklyTable(rows, p.pos)
         : el("p", { class: "muted small", text: "No weekly history for this player yet." }),
-      el("p", { class: "muted small", text: "PROJ is his season-long projection (the same every week), not a projection specific to that week's opponent." }));
+      el("p", { class: "muted small", text: "PROJ is what he should score if he plays. It changes with teammates who are out or coming back, not with the opponent." }));
   }
   function wirePlayerCard() {
     $("#player-modal").addEventListener("click", (e) => { if (e.target.id === "player-modal") $("#player-modal").classList.add("hidden"); });
@@ -472,7 +485,8 @@
       return el("div", { class: "proposal" },
         el("div", { class: "head" }, nameLink(id), " ", el("span", { class: "muted", text: `${p.pos} ${p.team || ""}` }), " ", statusTag(p), " ", matchupBadge(p)),
         el("div", {}, rankBadges(id)),
-        el("div", { class: "ctx", text: `Projection ${fmt(p.ppg)} ppg × ${fmt(p.exp_games)} expected games (${Math.round(p.avail * 100)}% availability) = ${fmt(p.value, 0)} pts above replacement` }),
+        el("div", { class: "ctx", text: `Projection ${fmt(p.ppg)} ppg over ${fmt(p.exp_games)} expected games (${Math.round(p.avail * 100)}% availability): ${fmt(p.value, 0)} pts above replacement (${fmt(p.now, 0)} in the next 3 weeks)` }),
+        contextText(p) ? el("div", { class: "ctx", text: contextText(p) }) : null,
         roleText(p) ? el("div", { class: "ctx", text: roleText(p) }) : null,
         el("div", { class: "ctx", text: practiceText(p) }),
         injuryText(p) ? el("div", { class: "ctx", text: injuryText(p) }) : null,
@@ -655,7 +669,7 @@
   // ------------------------------------------------------------------ player values table
   const COLUMNS = [
     ["rank", "#", true], ["name", "Player", false], ["pos_rank", "Pos", true], ["tier", "Tier", false], ["team", "Team", false], ["age", "Age", true],
-    ["ppg", "Proj PPG", true], ["exp_games", "Exp games", true], ["value", "Value", true],
+    ["ppg", "Proj PPG", true], ["exp_games", "Exp games", true], ["now", "Now", true], ["value", "Value", true],
     ["mu", "Matchup", true], ["share", "Role", true], ["adj", "Adj", true], ["status", "Status", false],
   ];
   function renderPosFilter() {
@@ -667,7 +681,7 @@
   function renderValues() {
     let rows = Object.entries(state.values).map(([id, p]) => ({
       id, ...p, adj: state.adj.players[id], rank: state.ranks[id] ? state.ranks[id].overall : null,
-      pos_rank: state.ranks[id] ? state.ranks[id].pos : null, tier: state.tiers[id] || null,
+      pos_rank: state.ranks[id] ? state.ranks[id].pos : null, tier: state.tiers[id] || null, now_rank: state.nowRanks[id] || null,
     }));
     if (state.pos !== "ALL") rows = rows.filter((r) => r.pos === state.pos);
     if (state.q) rows = rows.filter((r) => r.name.toLowerCase().includes(state.q.toLowerCase()));
@@ -690,6 +704,8 @@
       el("td", {}, r.tier ? el("span", { class: "tag tier tier-" + r.tier, title: TIER_TITLE, text: r.tier }) : null),
       el("td", { text: r.team || "" }),
       el("td", { class: "num", text: fmt(r.age) }), el("td", { class: "num", text: fmt(r.ppg) }), el("td", { class: "num", text: fmt(r.exp_games) }),
+      el("td", { class: "num", title: contextText(r) || NOW_TITLE }, fmt(r.now, 0), r.ctx ? el("span", { class: r.ctx.d > 0 ? "up" : "down", text: r.ctx.d > 0 ? " ▲ " : " ▼ " }) : " ",
+        el("span", { class: "tag rk", text: FF.posLabel(r.pos, r.now_rank) })),
       el("td", { class: "num" }, fmt(r.value, 0), nearReplacement(r) ? el("span", { class: "tag repl", title: replText(r), text: "≈ repl" }) : null),
       el("td", { class: "num" }, matchupBadge(r)),
       el("td", { class: "num", title: roleText(r) || "", text: r.share === null || r.share === undefined ? "" : pct(r.share) + (r.mate ? " ↔" : "") }),

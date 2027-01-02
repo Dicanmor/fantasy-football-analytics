@@ -261,3 +261,7 @@ input[type="range"] { accent-color: var(--accent); }
   select { color-scheme: dark; }
   select option, select optgroup { background-color: var(--card-solid); color: var(--text); }
 }
+/* value now: moved by teammates who are out (up) or back (down) */
+.up { color: var(--good, #1a7f37); font-size: .75em; }
+.down { color: var(--bad, #b42318); font-size: .75em; }
+.tag.rk.now { outline: 1px solid currentColor; }

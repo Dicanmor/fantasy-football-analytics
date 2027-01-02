@@ -61,7 +61,8 @@ def test_power_and_trades_match_python(tmp_path):
     for lg, res in zip(leagues, js):
         repl = replacement_levels(pools, lg)
         assert res["repl"] == pytest.approx(repl)
-        values = values_for_league(players, repl, adjust, team_adjust)
+        values = values_for_league(players, repl, adjust, team_adjust, data["model"]["now_until"])
+        assert {k: [v["value"], v["now"]] for k, v in values.items()} == {k: pytest.approx(v, abs=1e-6) for k, v in res["values"].items()}
 
         for r, got in zip(rosters, res["power"]):
             py = team_power(r["players"], values, repl, lg, r.get("reserve", ()), r.get("taxi", ()))

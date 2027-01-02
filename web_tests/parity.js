@@ -6,7 +6,7 @@ const c = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const out = [];
 for (const lg of c.leagues) {
   const repl = FF.replacementLevels(c.pools, lg, c.model);
-  const values = FF.valuesForLeague(c.players, repl, c.adjust, c.team_adjust);
+  const values = FF.valuesForLeague(c.players, repl, c.adjust, c.team_adjust, c.model.now_until);
   const ctx = { elig: c.model.slot_eligible, repl, league: lg };
   const power = c.rosters.map((r) => {
     const t = FF.teamPower(r.players, values, ctx, r.reserve, r.taxi);
@@ -16,6 +16,6 @@ for (const lg of c.leagues) {
     const r = FF.evaluateTrade(c.rosters[x.my], c.rosters[x.their], x.give, x.get, values, ctx);
     return { give: r.giveValue, get: r.getValue, verdict: r.verdict, you: r.you.deltaPower, them: r.them.deltaPower, youStarters: r.you.deltaStarters };
   });
-  out.push({ repl, power, trades });
+  out.push({ values: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, [v.value, v.now]])), repl, power, trades });
 }
 console.log(JSON.stringify(out));

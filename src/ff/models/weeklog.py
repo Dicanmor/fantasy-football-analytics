@@ -4,9 +4,8 @@ This is a display-only table, separate from ``player_values.json`` so that file 
 season is exported (a full multi-season history would make the file much larger for a feature that is about
 "how has he looked lately", not deep research).
 
-The PROJ column is the player's current rest-of-season PPG (same number every future week) shown for context next
-to actual results, NOT a week-specific, opponent-adjusted projection — building a real week-by-week projection
-(home/away, Vegas lines, etc.) is a separate, bigger model this project does not have yet (see README, roadmap).
+The PROJ column is what he is projected to score IF HE PLAYS that week. It changes from week to week only with his
+teammates' absences and returns (``ff.models.context``); it is NOT adjusted for the opponent, home/away or Vegas lines.
 """
 from __future__ import annotations
 
@@ -126,12 +125,13 @@ def build_weekly_log(
 
 def export_weekly_log(
     active: pl.DataFrame, log: pl.DataFrame, schedules: pl.DataFrame, player_stats: pl.DataFrame,
-    as_of: tuple[int, int], proj_by_sleeper_id: dict[str, float], directory, injuries: pl.DataFrame | None = None,
+    as_of: tuple[int, int], proj_by_sleeper_id: dict[str, dict[int, float]], directory, injuries: pl.DataFrame | None = None,
 ) -> None:
     weeklog = build_weekly_log(active, log, schedules, player_stats, as_of, injuries)
     for sid, games in weeklog.items():
-        p = proj_by_sleeper_id.get(sid)
+        by_week = proj_by_sleeper_id.get(sid, {})
         for g in games:
+            p = by_week.get(g["wk"])
             g["proj"] = round(p, 1) if p is not None and g["fpts"] is None and g["opp"] is not None else None
     text = json.dumps(weeklog, separators=(",", ":"))
     directory.mkdir(parents=True, exist_ok=True)

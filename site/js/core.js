@@ -28,13 +28,30 @@
     return out;
   }
 
-  /* Re-derive ppg/value from the user's adjustments (ppg delta per player, % per team) and this league's replacement. */
-  function valuesForLeague(players, repl, adjust = {}, teamAdjust = {}) {
+  /* Re-derive ppg/value from the user's adjustments (ppg delta per player, % per team) and this league's replacement.
+   * p.wk = [[week, ppg, P(plays)], ...] for every game left. value = sum of P(plays) x max(0, ppg - replacement);
+   * now = the same sum over the weeks before nowUntil. */
+  function valuesForLeague(players, repl, adjust = {}, teamAdjust = {}, nowUntil = 0) {
     const out = {};
     for (const [id, p] of Object.entries(players)) {
-      const ppg = Math.max(0, (p.ppg + (adjust[id] || 0)) * (1 + (teamAdjust[p.team] || 0) / 100));
-      out[id] = { ...p, ppg, value: Math.max(0, (ppg - (repl[p.pos] || 0)) * p.exp_games) };
+      const add = adjust[id] || 0, mult = 1 + (teamAdjust[p.team] || 0) / 100, floor = repl[p.pos] || 0;
+      const wk = p.wk.map(([w, q, g]) => [w, Math.max(0, (q + add) * mult), g]);
+      let value = 0, now = 0;
+      for (const [w, q, g] of wk) {
+        const v = Math.max(0, q - floor) * g;
+        value += v;
+        if (w < nowUntil) now += v;
+      }
+      out[id] = { ...p, wk, ppg: Math.max(0, (p.ppg + add) * mult), value, now };
     }
+    return out;
+  }
+
+  /* {id: rank at his position by value over the next weeks}; ties (e.g. players worth 0) by this league's ppg. */
+  function computeNowRanks(values) {
+    const seen = {}, out = {};
+    Object.entries(values).sort((a, b) => b[1].now - a[1].now || (a[1].t || 0) - (b[1].t || 0) || b[1].ppg - a[1].ppg)
+      .forEach(([id, p]) => { out[id] = seen[p.pos] = (seen[p.pos] || 0) + 1; });
     return out;
   }
 
@@ -501,7 +518,12 @@
     const top = side.map((i) => ({ id: i, ...values[i] })).filter((p) => p.value !== undefined).sort((a, b) => b.value - a.value)[0];
     if (!top || !(top.exp_games > 0) || gap <= 0) return null;
     const left = top.value - gap, floorPpg = repl[top.pos] || 0;
-    return { player: top, incoming: t >= g, holds: left <= 0, ppg: left <= 0 ? floorPpg : floorPpg + left / top.exp_games, gap };
+    if (left <= 0) return { player: top, incoming: t >= g, holds: true, ppg: floorPpg, gap };
+    // lower every week of his projection by the same amount until his value is what is left (value only falls as the cut grows)
+    const worth = (cut) => top.wk.reduce((s, [, q, n]) => s + Math.max(0, q - cut - floorPpg) * n, 0);
+    let lo = 0, hi = Math.max(...top.wk.map((x) => x[1]));
+    for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (worth(mid) > left) lo = mid; else hi = mid; }
+    return { player: top, incoming: t >= g, holds: false, ppg: Math.max(0, top.ppg - lo), gap };
   }
 
   /* Plain-language breakdown of a trade from MY side: "get" is incoming (YOU), "give" is outgoing (THEM). Every sentence is built
@@ -628,7 +650,7 @@
   return {
     replacementRank, replacementLevels, valuesForLeague, pAtLeast, teamPower, powerRankings, slotLabels,
     evaluateValue, evaluateTrade, verdictFor, teamNeeds, findTrades, matchupLabel, parseLeague, buildTeams,
-    searchPlayers, createSleeper, SleeperError, FAIR_TOLERANCE, computeRanks, computeTiers, posLabel, applyTrade, leagueRanks,
+    searchPlayers, createSleeper, SleeperError, FAIR_TOLERANCE, computeRanks, computeNowRanks, computeTiers, posLabel, applyTrade, leagueRanks,
     niceTicks, axisRange, linearFit, scatterLayout, barLayout, tradeBreakdown, flipPoint, weeklyRange, ordinal,
   };
 });

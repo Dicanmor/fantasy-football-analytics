@@ -111,6 +111,26 @@
     };
   }
 
+  /* Best lineup for ONE week: starters by expected points that week (P(plays) x ppg), byes and ruled-out players left out.
+   * values[id].wk = [[week, ppg, P(plays)], ...]; IR and taxi players cannot start. */
+  function weekLineup(ids, values, ctx, week, ir = [], taxi = []) {
+    const { elig, league } = ctx, off = new Set([...ir, ...taxi]);
+    const all = ids.filter((i) => values[i] && !off.has(i)).map((i) => {
+      const g = values[i].wk.find((x) => x[0] === week);
+      return { id: i, ...values[i], plays: !!g && g[2] > 0.05, pts: g ? g[1] * g[2] : 0 };
+    }).sort((a, b) => b.pts - a.pts);
+    const pool = all.filter((p) => p.plays), slots = league.slots, chosen = new Array(slots.length).fill(null);
+    slots.map((_, i) => i).sort((a, b) => elig[slots[a]].length - elig[slots[b]].length || a - b).forEach((i) => {
+      const k = pool.findIndex((p) => elig[slots[i]].includes(p.pos));
+      if (k >= 0) chosen[i] = pool.splice(k, 1)[0];
+    });
+    const used = new Set(chosen.filter(Boolean).map((p) => p.id));
+    return {
+      lineup: slots.map((slot, i) => ({ slot, player: chosen[i] })), bench: all.filter((p) => !used.has(p.id)),
+      total: chosen.reduce((s, p) => s + (p ? p.pts : 0), 0),
+    };
+  }
+
   function powerRankings(teams, values, ctx) {
     return teams
       .map((t) => ({ team: t, ...teamPower(t.players, values, ctx, t.reserve, t.taxi) }))
@@ -529,6 +549,16 @@
   /* Plain-language breakdown of a trade from MY side: "get" is incoming (YOU), "give" is outgoing (THEM). Every sentence is built
    * from numbers the site already has (values, ranks, ROS schedule, weekly log, lineup change); nothing is invented.
    * input: {give, get, values, ranks, ros, weeks, full, rankBefore, rankAfter, repl}. ros/weeks/full/rank* may be null. */
+  /* The answer shown on top: the value call, corrected by what the trade does to MY lineup (points a week) when both rosters are known. */
+  function tradeHeadline(label, fairness, deltaPower) {
+    const tone = fairness > 0.1 ? "good" : fairness < -0.1 ? "bad" : "even";
+    if (deltaPower === null || deltaPower === undefined || Math.abs(deltaPower) <= 0.5) return { text: label, tone };
+    const helps = deltaPower > 0;
+    if (tone === "even") return helps ? { text: "Fair, and it helps your lineup", tone: "good" } : { text: "Fair, but it hurts your lineup", tone: "bad" };
+    if ((tone === "good") === helps) return { text: label, tone };
+    return { text: helps ? "Better lineup, less value" : "More value, weaker lineup", tone: "even" };
+  }
+
   function tradeBreakdown({ give, get, values, ranks, ros, weeks, full, rankBefore, rankAfter, repl }) {
     const P = (ids) => ids.filter((i) => values[i]).map((i) => ({ id: i, ...values[i], rank: ranks && ranks[i] ? ranks[i].pos : null }));
     const inc = P(get), out = P(give);
@@ -648,9 +678,9 @@
 
 
   return {
-    replacementRank, replacementLevels, valuesForLeague, pAtLeast, teamPower, powerRankings, slotLabels,
+    replacementRank, replacementLevels, valuesForLeague, pAtLeast, teamPower, weekLineup, powerRankings, slotLabels,
     evaluateValue, evaluateTrade, verdictFor, teamNeeds, findTrades, matchupLabel, parseLeague, buildTeams,
     searchPlayers, createSleeper, SleeperError, FAIR_TOLERANCE, computeRanks, computeNowRanks, computeTiers, posLabel, applyTrade, leagueRanks,
-    niceTicks, axisRange, linearFit, scatterLayout, barLayout, tradeBreakdown, flipPoint, weeklyRange, ordinal,
+    niceTicks, axisRange, linearFit, scatterLayout, barLayout, tradeHeadline, tradeBreakdown, flipPoint, weeklyRange, ordinal,
   };
 });

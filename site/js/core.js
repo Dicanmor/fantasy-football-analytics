@@ -47,7 +47,7 @@
     return out;
   }
 
-  /* {id: rank at his position by value over the next weeks}; ties (e.g. players worth 0) by this league's ppg. */
+  /* {id: rank at his position by value this week}; ties (e.g. players worth 0) by this league's ppg. */
   function computeNowRanks(values) {
     const seen = {}, out = {};
     Object.entries(values).sort((a, b) => b[1].now - a[1].now || (a[1].t || 0) - (b[1].t || 0) || b[1].ppg - a[1].ppg)

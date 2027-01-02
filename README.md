@@ -12,7 +12,7 @@ The goal is a fast, easy-to-use website that answers the questions I actually as
 | **Data pipeline** | Reproducible download of play-by-play, player stats, injuries, snap counts, rosters, team stats and opportunity data | ✅ Done |
 | **Matchup guide** | How many fantasy points does each defense allow to each position? Shown as a 0-100 score with Favorable / Medium / Tough labels | 🟡 Works, but a weak predictor (see below): used as context |
 | **Injury analysis** | How long do injuries last, how do stats change after a return, does injury history predict anything? | ✅ Done (findings below) |
-| **Player value model** | Two values per player, **Now** (next 3 weeks) and rest of season, that react to teammates' injuries; rank/position badges, S-F tiers, and your own adjustments | ✅ v3 |
+| **Player value model** | Two values per player, **Now** (this week) and rest of season, that react to teammates' injuries; rank/position badges, S-F tiers, and your own adjustments | ✅ v3 |
 | **Team power rankings** | Rank every team by lineup (flex, K, DEF, IR aware) and depth | ✅ v2 |
 | **Trade calculator** | Value exchanged **and** the effect on both lineups, color-coded, chained trade simulation, a player card with a weekly game log | ✅ v2.2 |
 | **Trade finder** | Trades that fix the weakest spots of your lineup without gutting the other team | ✅ |
@@ -126,7 +126,7 @@ WRRB_FLEX, K, DEF), bench size, IR and taxi slots, and recomputes replacement le
 ```
 PPG of a week = his own projection + work inherited from teammates who are out that week, moved 70% of the way to the experts
 value         = sum over the weeks left (through 17) of  P(he plays) x max(0, PPG of that week - replacement PPG)
-now           = the same sum over the next 3 weeks only
+now           = the same for this week only (0 on a bye)
 ```
 
 The floor at replacement is per week: a backup is worth the weeks he starts, and nothing (not less) once the starter is back.
@@ -162,16 +162,20 @@ Trades, the finder and power rankings use the rest-of-season numbers.
 
 ### Backtest of the whole model
 
-`python -m ff.models.backtest`: for seven as-of weeks a season the model is rebuilt with what was known then, and expected points are
+`python -m ff.models.backtest` (`NOW_WEEKS = 3` gives the 3-week rows): for seven as-of weeks a season the model is rebuilt with what was known then, and expected points are
 compared with real ones, zeros included, for everybody worth 4+ points a week (rookies and backups too). *Events* = healthy teammates of a
 player with a real role who was just ruled out. MAE in points per week; 95% intervals of the change vs. "own numbers only".
 
 | | Own numbers only | + teammates out | + experts (final) | Change, 95% interval |
 |---|---|---|---|---|
+| 2020-2025, this week (Now), all (12,019) | 5.69 | 5.66 | **5.18** | -0.56 to -0.47 |
+| 2020-2025, this week (Now), events (1,840) | 5.71 | 5.62 | **5.28** | -0.55 to -0.32 |
 | 2020-2025, next 3 weeks, all (12,593) | 4.21 | 4.16 | **3.77** | -0.48 to -0.41 |
 | 2020-2025, next 3 weeks, events (1,705) | 4.17 | 4.05 | **3.78** | -0.49 to -0.28 |
 | 2020-2025, rest of season, all (12,973) | 3.76 | 3.71 | **3.28** | -0.51 to -0.44 |
 | 2020-2025, rest of season, events (1,709) | 3.73 | 3.60 | **3.27** | -0.59 to -0.36 |
+| 2026 (not used for any choice), this week (Now), all (1,958) | 5.63 | 5.55 | **5.00** | -0.75 to -0.52 |
+| 2026 (not used for any choice), this week (Now), events (297) | 5.36 | 5.11 | **4.83** | -0.86 to -0.25 |
 | 2026 (not used for any choice), next 3 weeks, all (1,781) | 4.14 | 4.06 | **3.56** | -0.69 to -0.48 |
 | 2026 (not used for any choice), next 3 weeks, events (264) | 4.32 | 4.13 | **3.69** | -0.89 to -0.39 |
 
@@ -182,7 +186,9 @@ Honest reading:
 - **Most of the gain comes from the experts**, who alone do almost as well overall. The model adds most when a teammate was just hurt
   and in the middle of the week, when the last ranking is days old.
 - Inherited roles are right on average, not one by one: Taylor Heinicke (2022) and Michael Carter (2025) did more than projected, Adrian Peterson
-  (2021) and Tony Jones (2023) less. In events the final model is about 0.5-0.7 points too low.
+  (2021) and Tony Jones (2023) less. In events the final model is about 0.5-1 points too low.
+- A single game is noisy: this week, in events, teammates' absences alone improve the error by an amount whose interval touches 0
+  (-0.21 to +0.01); over 3 weeks or the rest of the season it clearly helps. "Now" is one week because it answers who to start.
 - K and DEF: rest-of-season MAE 1.74 -> 1.68 and 2.14 -> 1.96. Replacement line (2021-2025): RB 7.7 -> 6.3 (players around it really scored 6.4),
   WR 10.3 -> 9.3 (really 8.4).
 
@@ -208,7 +214,7 @@ Honest reading: generic statistical adjustments do not add much on top of "weigh
 improved in the offseason, a committee that just formed, a rookie's real role) is exactly what the adjustment boxes are for. The context lines
 show the *facts the data does have* (touch shares, teammates, matchup) so your adjustment is informed.
 
-**Assumptions to challenge:** "Now" = 3 weeks (`NOW_WEEKS`), redraft horizon (rest of this season; no aging curve or future value), flex/bench share constants, default K/DEF scoring,
+**Assumptions to challenge:** "Now" = this week (`NOW_WEEKS`), redraft horizon (rest of this season; no aging curve or future value), flex/bench share constants, default K/DEF scoring,
 DEF ids assume Sleeper uses team abbreviations (LAR for the Rams), no schedule-strength adjustment (the matchup signal is weak).
 
 ### Ranks and tiers

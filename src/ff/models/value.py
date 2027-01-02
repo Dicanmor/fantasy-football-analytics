@@ -1,7 +1,7 @@
 """Player value model: rest-of-season points over replacement (VORP) for QB / RB / WR / TE.
 
     value = sum over the weeks left of  P(he plays that week) x max(0, PPG that week - replacement PPG)
-    now   = the same sum over the next 3 weeks only
+    now   = the same, this week only (0 on a bye)
 
 Ingredients
   1. Projected PPG      recency-weighted PPR points per game over the last 3 seasons, shrunk toward the
@@ -44,7 +44,8 @@ from ff.models.value_common import WEEKS
 MATCHUP_FAVORABLE = 67  # matchup score (0-100) at or above this = "Favorable"
 MATCHUP_TOUGH = 33      # at or below this = "Tough"; in between = "Medium"
 LAST_WEEK = 17          # fantasy seasons end in week 17 (NFL teams rest starters in week 18)
-NOW_WEEKS = 3           # "value now" looks at this week and the next two
+NOW_WEEKS = 1           # "value now" looks at this week only: who to start today
+TIER_WEEKS = 3          # a real role in any of the next 3 weeks = not an unused backup
 IR_MINIMUM = 4          # games a player must miss once he goes on injured reserve
 # A healthy regular almost always plays this week; the risk of a NEW injury builds up week after week. Share of the
 # base miss rate that applies 0, 1, 2... team games from now (regulars not on the report, 2018-2024: 1% this week, 7%
@@ -343,11 +344,11 @@ def weekly_plan(
 ) -> pl.DataFrame:
     """Projected PPG and P(plays) for every remaining team week, with teammates' absences priced in.
 
-    Adds ``wk_ppg`` and ``wk_play`` (lists aligned with ``weeks``), ``ctx_ppg`` (average correction over the next
-    ``NOW_WEEKS`` weeks), ``ctx_because`` (who he inherits work from) and ``ctx_car`` / ``ctx_tgt`` (extra carries and
+    Adds ``wk_ppg`` and ``wk_play`` (lists aligned with ``weeks``), ``ctx_ppg`` (average correction over the
+    ``NOW_WEEKS`` window), ``ctx_because`` (who he inherits work from) and ``ctx_car`` / ``ctx_tgt`` (extra carries and
     targets per game now). A backup who inherits a real role is no longer an unused backup: his ``tier`` becomes 0 and
     the ``play_rate`` discount fades, only in the weeks the absence lasts. ``experts`` (see ``ff.models.experts``) then
-    moves the PPG part of the way to the consensus; ``xp_ppg`` is how much, on average over the next weeks.
+    moves the PPG part of the way to the consensus; ``xp_ppg`` is how much, on average over the same window.
     """
     from ff.models.context import VOLUME
 
@@ -371,11 +372,12 @@ def weekly_plan(
             ppg.append(max(0.0, p["proj_ppg"] + (d["d_ppg"] if d else 0.0)))
             miss = p["base_miss_rate"] * MISS_RAMP[min(n, len(MISS_RAMP) - 1)]
             play.append((1 - out) * (1 - miss) * rate)
-            if w < as_of_week + NOW_WEEKS and seen >= 1:
+            if w < as_of_week + TIER_WEEKS and seen >= 1:
                 tier = 0
             if w < as_of_week + NOW_WEEKS and d:
                 now.append(d)
                 because += [names.get(j, j) for j in d["because"] if names.get(j, j) not in because]
+            if w < as_of_week + TIER_WEEKS and d:
                 if role >= 0.5 if d["start"] is not None else role >= 1:
                     tier = 0
         m = lambda k: sum(x[k] for x in now) / len(now) if now else 0.0  # noqa: E731
@@ -471,8 +473,8 @@ def _score(players: pl.DataFrame, as_of_week: int) -> pl.DataFrame:
     and ``replacement_ppg``).
 
     Both values are sums over weeks of P(plays) x max(0, ppg - replacement): ``value`` over the rest of the season,
-    ``value_now`` over the next ``NOW_WEEKS`` weeks. The floor is per week because you only start a player in the weeks
-    he helps: a backup is worth his three weeks as a starter and nothing (not less) once the starter is back."""
+    ``value_now`` over the first ``NOW_WEEKS`` (this week). The floor is per week because you only start a player in the weeks
+    he helps: a backup is worth his weeks as a starter and nothing (not less) once the starter is back."""
     by_id, by_name = _adjustments_frame()
     players = (
         players.with_columns(name_lc=pl.col("full_name").str.to_lowercase())

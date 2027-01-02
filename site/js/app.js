@@ -100,9 +100,9 @@
     if (!c) return null;
     const work = [["carries", c.car], ["targets", c.tgt]].filter(([, v]) => Math.abs(v) >= 0.5).map(([k, v]) => `${signed(v)} ${k}`).join(", ");
     const who = c.who && c.who.length ? `${c.who.join(" and ")} out` : c.d > 0 ? "Teammates out" : "Teammates back";
-    return `Next ${DATA.model.now_until - DATA.as_of.week} weeks: ${c.d > 0 ? who : "teammates back"} → ${signed(c.d)} ppg${work ? ` (${work} a game)` : ""}`;
+    return `This week: ${c.d > 0 ? who : "teammates back"} → ${signed(c.d)} ppg${work ? ` (${work} a game)` : ""}`;
   }
-  const NOW_TITLE = "Value now: points above replacement over the next 3 weeks only. Value: over the rest of the season (trades use this one).";
+  const NOW_TITLE = "Value now: points above replacement this week only (0 on a bye). Value: over the rest of the season (trades use this one).";
   /* Whether he practiced in the MOST RECENT practice report — for every player, not just hurt ones.
    * Deliberately just this fact and nothing guessed from it: we used to show a specific "games until he's
    * back" estimate, but on a thin per-injury sample (especially a player who went straight to IR with no
@@ -202,9 +202,9 @@
         el("div", { class: "stat" }, el("span", { class: "muted small", text: "Proj PPG" }), el("b", { text: fmt(p.ppg) })),
         el("div", { class: "stat" }, el("span", { class: "muted small", text: "Exp. games" }), el("b", { text: fmt(p.exp_games) }), el("span", { class: "muted small", text: `${Math.round(p.avail * 100)}% availability` })),
         el("div", { class: "stat" }, el("span", { class: "muted small", text: "Value" }), el("b", { text: fmt(p.value, 0) + " pts" }), el("span", { class: "muted small", text: "over replacement" })),
-        el("div", { class: "stat", title: NOW_TITLE }, el("span", { class: "muted small", text: "Value now" }), el("b", { text: fmt(p.now, 0) + " pts" }), el("span", { class: "muted small", text: "next 3 weeks" }))),
+        el("div", { class: "stat", title: NOW_TITLE }, el("span", { class: "muted small", text: "Value now" }), el("b", { text: fmt(p.now, 0) + " pts" }), el("span", { class: "muted small", text: "this week" }))),
       contextText(p) ? el("p", { class: "ctx strong", text: contextText(p) }) : null,
-      p.xp ? el("p", { class: "ctx", text: `Expert consensus: ${signed(p.xp)} ppg over what his own numbers say (next 3 weeks)` }) : null,
+      p.xp ? el("p", { class: "ctx", text: `Expert consensus: ${signed(p.xp)} ppg vs. our own projection (this week)` }) : null,
       roleText(p) ? el("p", { class: "ctx", text: roleText(p) }) : null,
       el("p", { class: "ctx", text: practiceText(p) }),
       injuryText(p) ? el("p", { class: "ctx", text: injuryText(p) }) : null,
@@ -486,7 +486,7 @@
       return el("div", { class: "proposal" },
         el("div", { class: "head" }, nameLink(id), " ", el("span", { class: "muted", text: `${p.pos} ${p.team || ""}` }), " ", statusTag(p), " ", matchupBadge(p)),
         el("div", {}, rankBadges(id)),
-        el("div", { class: "ctx", text: `Projection ${fmt(p.ppg)} ppg over ${fmt(p.exp_games)} expected games (${Math.round(p.avail * 100)}% availability): ${fmt(p.value, 0)} pts above replacement (${fmt(p.now, 0)} in the next 3 weeks)` }),
+        el("div", { class: "ctx", text: `Projection ${fmt(p.ppg)} ppg over ${fmt(p.exp_games)} expected games (${Math.round(p.avail * 100)}% availability): ${fmt(p.value, 0)} pts above replacement (${fmt(p.now, 0)} this week)` }),
         contextText(p) ? el("div", { class: "ctx", text: contextText(p) }) : null,
         roleText(p) ? el("div", { class: "ctx", text: roleText(p) }) : null,
         el("div", { class: "ctx", text: practiceText(p) }),

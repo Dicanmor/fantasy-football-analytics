@@ -2,7 +2,7 @@
 
 For each (season, week) the model is rebuilt with what was known before that week's games, and its expected points
 (P(plays) x PPG, summed over weeks) are compared with the points each player really scored, zeros included when he did
-not play. Two horizons: the next 3 weeks ("now") and the rest of the season through week 17 ("ros"). Two groups:
+not play. Two horizons: this week ("now") and the rest of the season through week 17 ("ros"). Two groups:
 
   all      every rostered QB/RB/WR/TE who was, or was expected to be, worth at least 4 points a week
   events   among them, the healthy teammates of a player with a real role who has just been listed Out / put on IR

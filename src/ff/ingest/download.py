@@ -59,6 +59,7 @@ DATASETS: dict[str, Dataset] = {
         Dataset("ff_opportunity", nfl.load_ff_opportunity),
         Dataset("ngs_receiving", lambda seasons: nfl.load_nextgen_stats(seasons=seasons, stat_type="receiving"), default_start=2022),
         Dataset("ftn_charting", nfl.load_ftn_charting, default_start=2022),  # target-quality charting for the season-stats tab
+        Dataset("depth_charts", nfl.load_depth_charts, default_start=2018),  # who is next in line when the QB is out
         Dataset("players", nfl.load_players, seasonal=False),
         Dataset("ff_playerids", nfl.load_ff_playerids, seasonal=False),
         Dataset("teams", nfl.load_teams, seasonal=False),

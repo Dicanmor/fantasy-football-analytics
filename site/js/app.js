@@ -6,6 +6,7 @@
   const $ = (sel) => document.querySelector(sel);
   const fmt = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? "–" : Number(n).toFixed(d));
   const signed = (n, d = 1) => (n > 0 ? "+" : "") + fmt(n, d);
+  const listNames = (a) => (a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1]);
   const pct = (x) => (x === null || x === undefined ? "–" : Math.round(x * 100) + "%");
 
   function el(tag, props, ...kids) {
@@ -46,7 +47,8 @@
     usage: { data: null, promise: null, team: null, pos: null }, // lazy-loaded site/data/team_usage.json
     ros: { data: null, promise: null, kind: "overall" }, // lazy-loaded site/data/ros.json
     charts: { data: null, promise: null, kind: "qb", min: {} }, // lazy-loaded site/data/stats_charts.json
-    sort: { key: "rank", dir: 1 }, pos: "ALL", q: "",
+    sort: { key: "rank", dir: 1 }, pos: "ALL", q: "", limit: 60, horizon: "week",
+    route: null, connectOpen: false, restoring: false,
   };
   const teamById = (id) => state.teams.find((t) => String(t.rosterId) === String(id));
   // team's roster during a trade simulation (see startSim); real Sleeper roster otherwise
@@ -61,6 +63,10 @@
   function loadAdj() {
     try { const a = JSON.parse(localStorage.getItem("ff_adj_v1") || "null"); if (a && a.players && a.teams) state.adj = a; } catch (e) { /* ignore */ }
   }
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* storage may be blocked */ } },
+  };
   function saveAdj() { try { localStorage.setItem("ff_adj_v1", JSON.stringify(state.adj)); } catch (e) { /* ignore */ } }
 
   function recompute() {
@@ -70,6 +76,11 @@
     state.ctx = { elig: MODEL.slot_eligible, repl: state.repl, league: state.league };
     state.ranks = FF.computeRanks(state.values);
     state.tiers = FF.computeTiers(state.values);
+    // the same ranking for this week only
+    const week = Object.entries(state.values).sort((a, b) => b[1].now - a[1].now || (a[1].t || 0) - (b[1].t || 0) || b[1].ppg - a[1].ppg);
+    state.weekRanks = {};
+    week.forEach(([id], i) => { state.weekRanks[id] = { overall: i + 1, pos: state.nowRanks[id] }; });
+    state.weekTiers = FF.computeTiers(Object.fromEntries(week.map(([id, p]) => [id, { ...p, value: p.now }])));
   }
 
   function setAdj(id, delta) {
@@ -78,20 +89,30 @@
   }
 
   // ------------------------------------------------------------------ small view helpers
+  const WEEK = DATA.as_of.week;
+  const posBlock = (pos, text) => el("span", { class: "pb p-" + pos, text: text || pos });
   function matchupBadge(p) {
-    if (!p || ["K", "DEF"].includes(p.pos)) return null;
-    if (!p.opp) return el("span", { class: "mu", text: "BYE" });
+    if (!p || ["K", "DEF"].includes(p.pos)) return p && p.opp ? el("span", { class: "mu", text: `vs ${p.opp}` }) : null;
+    if (!p.opp) return el("span", { class: "mu", text: p.team ? "Bye" : "No team" });
     const m = FF.matchupLabel(p.mu, MODEL);
-    return el("span", { class: "mu " + m.cls, title: `Opponent ${p.opp}: matchup score ${p.mu}/100 (100 = easiest defense for ${p.pos})`, text: `vs ${p.opp} · ${m.label} ${p.mu}` });
+    const words = { good: "easy matchup", bad: "tough matchup", mid: "average matchup" };
+    return el("span", { class: "mu " + m.cls, title: `Opponent ${p.opp}: matchup score ${p.mu}/100 (100 = easiest defense for ${p.pos})`, text: `vs ${p.opp}, ${words[m.cls] || m.label}` });
   }
   function statusTag(p) {
     if (!p.status) return null;
-    return el("span", { class: "tag" + (p.status === "IR" ? " ir" : ""), text: p.status });
+    return el("span", { class: "tag " + (p.status === "IR" ? "ir" : p.status === "Questionable" ? "q" : "out"), text: p.status });
+  }
+  /* One short line: who is out (or back) and which way it moves him. Only when it is worth half a point. */
+  function whyLine(p) {
+    const c = p.ctx;
+    if (!c || Math.abs(c.d) < 0.5) return null;
+    const who = c.who && c.who.length ? `${listNames(c.who)} out` : "teammates out";
+    return el("span", { class: "why " + (c.d > 0 ? "up" : "down"), text: `${signed(c.d)}, ${c.d > 0 ? who : "teammates back"}` });
   }
   function roleText(p) {
     if (p.share === null || p.share === undefined) return null;
     let t = `Role: ${pct(p.share)} of team touches (last season ${pct(p.share_prev)})`;
-    if (p.mate) t += ` · shares with ${p.mate} (${pct(p.mate_share)})`;
+    if (p.mate) t += `, shares with ${p.mate} (${pct(p.mate_share)})`;
     return t;
   }
   /* Why his projection moved with his teammates' absences (or returns): the numbers behind the "Now" value. */
@@ -99,8 +120,8 @@
     const c = p.ctx;
     if (!c) return null;
     const work = [["carries", c.car], ["targets", c.tgt]].filter(([, v]) => Math.abs(v) >= 0.5).map(([k, v]) => `${signed(v)} ${k}`).join(", ");
-    const who = c.who && c.who.length ? `${c.who.join(" and ")} out` : c.d > 0 ? "Teammates out" : "Teammates back";
-    return `This week: ${c.d > 0 ? who : "teammates back"} → ${signed(c.d)} ppg${work ? ` (${work} a game)` : ""}`;
+    const who = c.who && c.who.length ? `${listNames(c.who)} out` : c.d > 0 ? "Teammates out" : "Teammates back";
+    return `${signed(c.d)} points this week: ${c.d > 0 ? who : "teammates back"}${work ? ` (${work} a game)` : ""}.`;
   }
   const NOW_TITLE = "Value now: points above replacement this week only (0 on a bye). Value: over the rest of the season (trades use this one).";
   /* Whether he practiced in the MOST RECENT practice report — for every player, not just hurt ones.
@@ -117,7 +138,7 @@
   function injuryText(p) {
     if (!p.sl || !p.sl.part) return null;
     const when = p.sl.ts ? new Date(p.sl.ts).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : null;
-    return `Injury (Sleeper): ${p.sl.part}${p.sl.note ? " · " + p.sl.note : ""}${when ? " · updated " + when : ""}`;
+    return `Injury (Sleeper): ${p.sl.part}${p.sl.note ? ", " + p.sl.note : ""}${when ? ", updated " + when : ""}`;
   }
   /* Tiny samples drive the projection a lot: say so. */
   /* Within 0.6 ppg of a replacement-level player (and a real sample): his value is ~0 because he IS the replacement, not because he is bad. */
@@ -195,53 +216,98 @@
         el("tr", {}, head.map((h) => el("th", { text: h })))),
       el("tbody", {}, rows.map((g) => el("tr", { class: played(g) ? "" : "future" }, cells(g))))));
   }
-  function summaryTab(id, p) {
-    return el("div", {},
-      el("div", { class: "pc-badges" }, rankBadges(id), statusTag(p), matchupBadge(p)),
-      el("div", { class: "stats" },
-        el("div", { class: "stat" }, el("span", { class: "muted small", text: "Proj PPG" }), el("b", { text: fmt(p.ppg) })),
-        el("div", { class: "stat" }, el("span", { class: "muted small", text: "Exp. games" }), el("b", { text: fmt(p.exp_games) }), el("span", { class: "muted small", text: `${Math.round(p.avail * 100)}% availability` })),
-        el("div", { class: "stat" }, el("span", { class: "muted small", text: "Value" }), el("b", { text: fmt(p.value, 0) + " pts" }), el("span", { class: "muted small", text: "over replacement" })),
-        el("div", { class: "stat", title: NOW_TITLE }, el("span", { class: "muted small", text: "Value now" }), el("b", { text: fmt(p.now, 0) + " pts" }), el("span", { class: "muted small", text: "this week" }))),
-      contextText(p) ? el("p", { class: "ctx strong", text: contextText(p) }) : null,
-      p.xp ? el("p", { class: "ctx", text: `Expert consensus: ${signed(p.xp)} ppg vs. our own projection (this week)` }) : null,
-      roleText(p) ? el("p", { class: "ctx", text: roleText(p) }) : null,
-      el("p", { class: "ctx", text: practiceText(p) }),
-      injuryText(p) ? el("p", { class: "ctx", text: injuryText(p) }) : null,
-      sampleText(p) ? el("p", { class: "ctx", text: sampleText(p) }) : null,
-      nearReplacement(p) ? el("p", { class: "ctx", text: replText(p) }) : null,
-      p.opp ? el("p", { class: "ctx", text: `This week: vs ${p.opp}, matchup score ${p.mu}/100 for ${p.pos}s (100 = easiest defense)` }) : null,
-      el("p", { class: "muted small", text: "PPG is a recency-weighted average of his own games (current season weighted heaviest), corrected for teammates who are out or coming back and moved part of the way to the expert consensus." }));
+  /* Points scored each week (bars) against what he is projected for in the weeks left (dashed line). */
+  function weekChart(rows, pos) {
+    const W = 500, H = 170, L = 26, B = 22, T = 8;
+    const top = Math.max(10, ...rows.map((g) => Math.max(g.fpts || 0, g.proj || 0))) * 1.05, step = (W - L) / rows.length;
+    const y = (v) => T + (H - T - B) * (1 - Math.max(0, v) / top);
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Fantasy points by week. The full table is below." });
+    const tickStep = top > 32 ? 20 : top > 16 ? 10 : 5;
+    for (let v = tickStep; v < top; v += tickStep) svg.append(svgEl("line", { class: "grid", x1: L, x2: W, y1: y(v), y2: y(v) }), svgEl("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, String(v)));
+    const read = el("p", { class: "wk-read muted", role: "status", text: "Tap or hover a week for details." });
+    rows.forEach((g, i) => {
+      const x = L + i * step, has = g.fpts !== null && g.fpts !== undefined, w = Math.min(18, step - 4), bx = x + (step - w) / 2;
+      if (has && g.fpts > 0) {
+        const t = y(g.fpts), r = Math.min(4, (y(0) - t) / 2);
+        svg.append(svgEl("path", { class: "bar", d: `M${bx} ${y(0)}V${t + r}Q${bx} ${t} ${bx + r} ${t}H${bx + w - r}Q${bx + w} ${t} ${bx + w} ${t + r}V${y(0)}Z` }));
+      } else if (!has && g.proj && g.wk >= WEEK) svg.append(svgEl("line", { class: "proj", x1: x + 1, x2: x + step - 1, y1: y(g.proj), y2: y(g.proj) }));
+      svg.append(svgEl("text", { x: x + step / 2, y: H - 6, "text-anchor": "middle" }, String(g.wk)));
+      const say = () => { read.textContent = `Week ${g.wk}${g.opp ? " vs " + g.opp : ", bye"}: ${has ? fmt(g.fpts) + " points" : !g.opp ? "no game" : g.wk >= WEEK && g.proj ? "projected " + fmt(g.proj) : "did not play"}${g.inj ? `. ${g.inj}` : ""}`; };
+      const hit = svgEl("rect", { class: "hit", x, y: T, width: step, height: H - T });
+      ["mouseenter", "click"].forEach((ev) => hit.addEventListener(ev, say));
+      svg.append(hit);
+    });
+    svg.append(svgEl("line", { class: "base", x1: L, x2: W, y1: y(0), y2: y(0) }));
+    return el("div", { class: "wk-chart p-" + pos }, el("div", { class: "legend" }, el("span", {}, el("i", { class: "sw" }), "Scored"), el("span", {}, el("i", { class: "dash" }), "Projected")), svg, read);
   }
-  async function openPlayerCard(id, tab = "summary") {
-    const p = state.values[id];
-    if (!p) return;
-    const modal = $("#player-modal");
-    const body = clear($("#player-modal-body"));
-    const tabs = el("div", { class: "pc-tabs" },
-      el("button", { class: "pc-tab" + (tab === "summary" ? " active" : ""), onclick: () => openPlayerCard(id, "summary"), text: "Summary" }),
-      el("button", { class: "pc-tab" + (tab === "weeks" ? " active" : ""), onclick: () => openPlayerCard(id, "weeks"), text: "Week by week" }));
+  const ownerOf = (id) => state.teams.find((t) => t.players.includes(id));
+  function renderPlayerPanel(id) {
+    const p = state.values[id], body = clear($("#player-modal-body"));
+    const r = state.ranks[id], wr = state.weekRanks[id], owner = ownerOf(id), tier = state.tiers[id];
+    document.querySelector("#player-modal .modal-box").className = "modal-box p-" + p.pos;
+    const why = [contextText(p), injuryText(p), practiceText(p), roleText(p),
+      p.opp && p.mu !== null && p.mu !== undefined ? `Matchup: ${p.opp} is ${p.mu}/100 for ${p.pos}s (100 = easiest defense).` : null,
+      p.xp ? `Experts see him ${fmt(Math.abs(p.xp))} points ${p.xp > 0 ? "higher" : "lower"} than our own numbers; the projection is a mix of both.` : null,
+      sampleText(p), nearReplacement(p) ? replText(p) : null].filter(Boolean);
+    const figure = (v, l) => el("div", {}, el("b", { text: v }), el("span", { text: l }));
+    const weekSlot = el("div", {}, el("p", { class: "muted", text: "Loading weeks…" }));
     body.append(
-      el("div", { class: "pc-head" }, el("h3", { text: p.name }), el("span", { class: "muted", text: `${p.pos}${p.team ? " · " + p.team : ""}` })),
-      tabs, el("div", { id: "pc-body" }));
-    modal.classList.remove("hidden");
-    const slot = $("#pc-body");
-    if (tab === "summary") {
-      clear(slot).append(summaryTab(id, p));
+      el("div", { class: "pc-head" }, el("h2", { id: "pc-name", text: p.name }),
+        el("div", { class: "line" }, posBlock(p.pos), el("span", { text: p.team || "No team" }), statusTag(p), matchupBadge(p),
+          state.teams.length ? el("span", { class: "muted small", text: owner ? `On ${owner.name}` : "Free agent" }) : null)),
+      el("div", { class: "figures" },
+        figure(fmt(p.ppg), "points projected if he plays"),
+        figure(FF.posLabel(p.pos, wr.pos), `this week, ${fmt(p.now, 0)} value`),
+        figure(FF.posLabel(p.pos, r.pos), `rest of season, ${fmt(p.value, 0)} value${tier ? `, tier ${tier}` : ""}`)),
+      el("section", { class: "pc-sec" }, el("h3", { text: "Why this projection" }), el("ul", { class: "reasons" }, why.map((t) => el("li", { text: t })))),
+      el("section", { class: "pc-sec" }, el("h3", { text: "Points by week" }), weekSlot),
+      el("section", { class: "pc-sec" }, el("h3", { text: "Your adjustment" }),
+        el("div", { class: "adj-row" }, el("input", { class: "adj", id: "pc-adj", type: "number", step: "0.5", "aria-label": "Points per game to add or subtract", placeholder: "0",
+          value: state.adj.players[id] === undefined ? "" : String(state.adj.players[id]), onchange: (e) => { setAdj(id, parseFloat(e.target.value)); renderPlayerPanel(id); $("#pc-adj").focus(); } }),
+        el("span", { class: "muted small", text: "points per game, for example 2 or -1.5. Changes his value everywhere on this site." }))));
+    ensureWeeklyData().then((weeks) => {
+      const rows = weeks[id];
+      clear(weekSlot);
+      if (!rows || !rows.length) { weekSlot.append(el("p", { class: "muted", text: "No weekly history for this player yet." })); return; }
+      weekSlot.append(weekChart(rows, p.pos), el("details", { class: "more" }, el("summary", { text: "Full stats by week" }), weeklyTable(rows, p.pos),
+        el("p", { class: "muted small", text: "Projected points assume he plays. They change with teammates who are out or coming back, not with the opponent." })));
+    });
+  }
+  let panelFocus = null, panelPushed = false;
+  function openPlayerCard(id) {
+    if (!state.values[id]) return;
+    const open = !!state.route.player;
+    navigate({ ...state.route, player: id }, open);
+    if (!open) panelPushed = true;
+  }
+  function closePlayerCard() {
+    const back = panelPushed;
+    panelPushed = false;
+    const r = { ...state.route, player: null };
+    if (back) { applyRoute(r); window.history.back(); } else navigate(r, true);
+  }
+  function showPanel(id) {
+    const modal = $("#player-modal"), was = !modal.classList.contains("hidden");
+    const outside = [document.querySelector(".topbar"), $("#main"), document.querySelector("footer")];
+    if (!id) {
+      if (!was) return;
+      modal.classList.add("hidden"); document.body.style.overflow = "";
+      outside.forEach((n) => { n.inert = false; });
+      if (panelFocus && panelFocus.isConnected) panelFocus.focus();
+      panelFocus = null;
       return;
     }
-    clear(slot).append(el("p", { class: "muted small", text: "Loading…" }));
-    const weeks = await ensureWeeklyData();
-    const rows = weeks[id];
-    clear(slot).append(
-      rows
-        ? weeklyTable(rows, p.pos)
-        : el("p", { class: "muted small", text: "No weekly history for this player yet." }),
-      el("p", { class: "muted small", text: "PROJ is what he should score if he plays. It changes with teammates who are out or coming back, not with the opponent." }));
+    if (!was) panelFocus = document.activeElement;
+    renderPlayerPanel(id);
+    modal.classList.remove("hidden"); document.body.style.overflow = "hidden";
+    outside.forEach((n) => { n.inert = true; });
+    document.querySelector("#player-modal .modal-box").scrollTop = 0;
+    $("#player-modal-close").focus();
   }
   function wirePlayerCard() {
-    $("#player-modal").addEventListener("click", (e) => { if (e.target.id === "player-modal") $("#player-modal").classList.add("hidden"); });
-    $("#player-modal-close").addEventListener("click", () => $("#player-modal").classList.add("hidden"));
+    $("#player-modal").addEventListener("click", (e) => { if (e.target.id === "player-modal") closePlayerCard(); });
+    $("#player-modal-close").addEventListener("click", closePlayerCard);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.route.player) closePlayerCard(); });
   }
   const nameLink = (id, text) => el("button", { class: "link", onclick: () => openPlayerCard(id), text: text || (state.values[id] && state.values[id].name) || id });
 
@@ -263,11 +329,36 @@
     s.className = "status" + (kind ? " " + kind : "");
   }
   function renderHeader() {
-    const l = state.league;
-    $("#asof").textContent =
-      `Projections as of ${DATA.as_of.season} week ${DATA.as_of.week} · PPR · ${l.teams} teams · ` +
-      `${l.slots.filter((s) => s !== "K" && s !== "DEF").join("/")}${l.slots.includes("K") ? " + K" : ""}${l.slots.includes("DEF") ? " + DEF" : ""} · ` +
-      `${l.bench} bench, ${l.ir} IR` + (state.leagueName ? ` · ${state.leagueName}` : "");
+    const l = state.league, on = state.teams.length > 0;
+    $("#asof").textContent = `Projections for week ${WEEK} of ${DATA.as_of.season}. PPR, ${l.teams} teams, ` +
+      `${l.slots.join(", ")}, ${l.bench} bench, ${l.ir} IR.`;
+    const btn = $("#league-btn"), needsTeam = on && !myTeam();
+    btn.textContent = on ? state.leagueName : state.restoring ? "Loading league" : "Connect league";
+    btn.title = on ? "Change league" : "";
+    $("#connect-title").textContent = on ? `Connected to ${state.leagueName}` : "Connect your Sleeper league";
+    $("#connect-sub").classList.toggle("hidden", on);
+    $("#disconnect-btn").classList.toggle("hidden", !on);
+    $("#me-row").classList.toggle("hidden", !needsTeam);
+    const me = clear($("#me-list"));
+    if (needsTeam) state.teams.forEach((t) => me.append(el("button", { text: t.name, onclick: () => setMyTeam(t.rosterId) })));
+    const show = state.connectOpen || needsTeam || (!on && !state.restoring && !!state.route && state.route.page === "team");
+    $("#connect").classList.toggle("hidden", !show);
+    btn.setAttribute("aria-expanded", String(show));
+  }
+  const myTeam = () => state.teams.find((t) => t.isMe) || null;
+  function setMyTeam(id) {
+    state.teams.forEach((t) => { t.isMe = String(t.rosterId) === String(id); });
+    store.set("ff_team", String(id));
+    state.connectOpen = false; setStatus("");
+    resetTrade(); renderAll();
+  }
+  function disconnect() {
+    ["ff_league", "ff_team"].forEach((k) => store.set(k, null));
+    Object.assign(state, { league: { ...DATA.default_league }, leagueName: null, teams: [], user: null, sim: null, connectOpen: false });
+    state.finder = { focus: [], results: null };
+    renderWarnings([]); setStatus("League disconnected.");
+    clear($("#finder-results")); $("#league-row").classList.add("hidden");
+    resetTrade(); recompute(); renderAll();
   }
   function renderWarnings(list) {
     const ul = clear($("#warnings"));
@@ -285,27 +376,33 @@
       const leagues = await api.getLeagues(user.user_id, season);
       state.user = user;
       state.leagues = leagues || [];
-      try { localStorage.setItem("ff_username", username); } catch (e) { /* storage may be blocked */ }
+      store.set("ff_username", username); store.set("ff_user_id", user.user_id);
       if (!state.leagues.length) return setStatus(`No NFL leagues found for ${user.display_name || username} in ${season}.`, "error");
-      const sel = clear($("#league-select"));
-      state.leagues.forEach((l) => sel.append(el("option", { value: l.league_id, text: `${l.name} (${l.total_rosters} teams)` })));
+      if (state.leagues.length === 1) { await loadLeague(state.leagues[0].league_id); return; }
+      const list = clear($("#league-list"));
+      state.leagues.forEach((l) => list.append(el("button", { onclick: () => loadLeague(l.league_id), text: `${l.name} (${l.total_rosters} teams)` })));
       $("#league-row").classList.remove("hidden");
-      setStatus(`Found ${state.leagues.length} league(s). Pick one and load it.`, "ok");
-      if (state.leagues.length === 1) await loadLeague(state.leagues[0].league_id);
+      setStatus("");
     } catch (e) {
       setStatus(e.message, "error");
     }
   }
 
   async function loadLeague(leagueId) {
-    if (!leagueId) return setStatus("Pick a league or enter a league ID.", "error");
+    if (!leagueId) return setStatus("Type a league ID first.", "error");
     setStatus("Loading league…");
     try {
       const { league, rosters, users } = await api.loadLeague(leagueId);
       const parsed = FF.parseLeague(league, MODEL, DATA.default_league);
       state.league = parsed.league;
       state.leagueName = league.name;
-      state.teams = FF.buildTeams(rosters, users, state.user && state.user.user_id);
+      state.teams = FF.buildTeams(rosters, users, state.user ? state.user.user_id : store.get("ff_user_id"));
+      if (store.get("ff_league") !== String(leagueId)) store.set("ff_team", null);
+      store.set("ff_league", String(leagueId));
+      const mine = store.get("ff_team");
+      if (mine && !myTeam()) state.teams.forEach((t) => { t.isMe = String(t.rosterId) === mine; });
+      state.restoring = false; state.connectOpen = parsed.warnings.length > 0;
+      $("#league-row").classList.add("hidden"); clear($("#finder-results"));
       state.finder = { focus: [], results: null };
       recompute();
       renderWarnings(parsed.warnings);
@@ -314,6 +411,7 @@
       renderAll();
       setStatus(`Loaded "${league.name}" (${state.teams.length} teams).`, "ok");
     } catch (e) {
+      state.restoring = false; state.connectOpen = true; renderHeader(); renderHome();
       setStatus(e.message, "error");
     }
   }
@@ -344,10 +442,10 @@
 
   function renderPower() {
     const root = clear($("#tab-power"));
-    const card = el("div", { class: "card" }, el("h2", { text: "Power rankings" }));
+    const card = el("div", { class: "card" });
     root.append(card);
     if (!state.teams.length) {
-      card.append(el("p", { class: "muted", text: "Connect a Sleeper league above to rank every team by lineup strength and depth." }));
+      card.append(el("p", { text: "Connect a Sleeper league to rank every team by lineup strength and depth." }), connectButton());
       return;
     }
     const ranked = FF.powerRankings(state.teams, state.values, state.ctx);
@@ -401,11 +499,11 @@
     const now = FF.teamPower(me.players, state.values, state.ctx, me.reserve, me.taxi).power;
     const cum = now - state.sim.baseline;
     return el("div", { class: "sim-banner" },
-      el("div", {}, el("b", { text: "Simulation active" }), ` para ${teamById(state.sim.meId).name} — `,
+      el("div", {}, el("b", { text: "Simulation active" }), ` for ${teamById(state.sim.meId).name}: `,
         deltaChip(cum, "Total"), ` (${state.sim.log.length} trade(s) applied)`,
         el("button", { text: "End simulation", onclick: endSim })),
       state.sim.log.length ? el("div", { class: "sim-log" }, state.sim.log.map((l, i) => el("div", { class: "row" },
-        el("span", {}, `${i + 1}. con ${l.partner}: das ${l.give.map((id) => state.values[id] ? state.values[id].name : id).join("+")}, recibes ${l.get.map((id) => state.values[id] ? state.values[id].name : id).join("+")}`),
+        el("span", {}, `${i + 1}. With ${l.partner}: you give ${l.give.map((id) => state.values[id] ? state.values[id].name : id).join("+")}, you get ${l.get.map((id) => state.values[id] ? state.values[id].name : id).join("+")}`),
         deltaChip(l.delta, "")))) : null);
   }
 
@@ -625,7 +723,7 @@
       onclick: () => { const f = state.finder.focus; const i = f.indexOf(pos); if (i >= 0) f.splice(i, 1); else f.push(pos); renderFinderSetup(); },
     })));
     const needs = clear($("#finder-needs"));
-    if (!has) { needs.append(el("p", { class: "muted", text: "Connect a Sleeper league to find trades." })); return; }
+    if (!has) { needs.append(el("p", { text: "Connect a Sleeper league to find trades." }), connectButton()); return; }
     const rows = FF.teamNeeds(state.teams, state.values, state.ctx, sel.value);
     needs.append(el("div", { class: "section-label", text: "Your lineup vs. the league (1 = best)" }),
       ...rows.map((n, i) => el("span", { class: "need" + (i < 2 ? " weak" : "") },
@@ -656,7 +754,7 @@
         })(),
         deltaBar(r.myDelta, r.theirDelta),
         r.fills.length ? el("div", { class: "muted small" }, "Fills: " + r.fills.map((f) => `${f.slot} ${signed(f.gain)}`).join(", ")) : null,
-        el("button", { class: "primary", text: "View comparison →", onclick: () => openInCalculator(meId, r) })));
+        el("button", { class: "primary", text: "Check this trade", onclick: () => openInCalculator(meId, r) })));
     });
     root.append(card);
   }
@@ -668,27 +766,34 @@
   }
 
   // ------------------------------------------------------------------ player values table
-  const COLUMNS = [
-    ["rank", "#", true], ["name", "Player", false], ["pos_rank", "Pos", true], ["tier", "Tier", false], ["team", "Team", false], ["age", "Age", true],
-    ["ppg", "Proj PPG", true], ["exp_games", "Exp games", true], ["now", "Now", true], ["value", "Value", true],
-    ["mu", "Matchup", true], ["share", "Role", true], ["adj", "Adj", true], ["status", "Status", false],
+  const COLUMNS = [ // key, heading, number, extra class
+    ["rank", "#", true, ""], ["pos_rank", "Rank", false, ""], ["name", "Player", false, ""], ["mu", "Opponent", false, "wide-only"],
+    ["tier", "Tier", false, "wide-only"], ["ppg", "Points", true, ""], ["value", "Value", true, ""],
   ];
+  const COLUMN_TITLE = { ppg: "Projected points if he plays (PPR)", value: "Points above a free-agent replacement", tier: "Players in the same tier are close in value (S is best)", pos_rank: "Rank at his position" };
   function renderPosFilter() {
     const box = clear($("#pos-filter"));
     ["ALL", "QB", "RB", "WR", "TE", "K", "DEF"].forEach((p) => box.append(el("button", {
-      class: state.pos === p ? "active" : "", text: p, onclick: () => { state.pos = p; renderPosFilter(); renderValues(); },
+      class: state.pos === p ? "active" : "", "aria-pressed": String(state.pos === p), text: p === "ALL" ? "All" : p, onclick: () => { state.pos = p; state.limit = 60; renderPosFilter(); renderValues(); },
     })));
   }
+  function renderHorizon() {
+    const box = clear($("#horizon"));
+    [["week", "This week"], ["season", "Rest of season"]].forEach(([k, t]) => box.append(el("button", { "aria-pressed": String(state.horizon === k), text: t,
+      onclick: () => { state.horizon = k; state.sort = { key: "rank", dir: 1 }; state.limit = 60; renderHorizon(); renderValues(); } })));
+    $("#values-sub").textContent = state.horizon === "week" ? `Ranked by value in week ${WEEK} only.` : "Ranked by value over every game left. Trades use this one.";
+  }
   function renderValues() {
+    const week = state.horizon === "week", ranks = week ? state.weekRanks : state.ranks, tiers = week ? state.weekTiers : state.tiers;
     let rows = Object.entries(state.values).map(([id, p]) => ({
-      id, ...p, adj: state.adj.players[id], rank: state.ranks[id] ? state.ranks[id].overall : null,
-      pos_rank: state.ranks[id] ? state.ranks[id].pos : null, tier: state.tiers[id] || null, now_rank: state.nowRanks[id] || null,
+      ...p, id, value: week ? p.now : p.value, rank: ranks[id] ? ranks[id].overall : null, pos_rank: ranks[id] ? ranks[id].pos : null, tier: tiers[id] || null,
     }));
     if (state.pos !== "ALL") rows = rows.filter((r) => r.pos === state.pos);
     if (state.q) rows = rows.filter((r) => r.name.toLowerCase().includes(state.q.toLowerCase()));
-    const { key, dir } = state.sort;
+    const { key, dir } = state.sort, tierOrder = "SABCDF";
+    const val = (r) => (key === "tier" && r.tier ? tierOrder.indexOf(r.tier) : r[key]);
     rows.sort((a, b) => {
-      const x = a[key], y = b[key];
+      const x = val(a), y = val(b);
       const byRank = (a.rank ?? 1e9) - (b.rank ?? 1e9); // ties (e.g. a block of 0-value players) keep the ranking order
       if (x === y) return byRank;
       if (x === null || x === undefined) return 1;
@@ -696,27 +801,90 @@
       return (x > y ? 1 : -1) * dir;
     });
     const table = clear($("#values-table"));
-    table.append(el("thead", {}, el("tr", {}, ...COLUMNS.map(([k, lab, num]) =>
-      el("th", { class: "sortable" + (num ? " num" : ""), onclick: () => { if (!k || k === "cmp") return; state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : (num ? -1 : 1) }; renderValues(); },
-        text: lab + (state.sort.key === k ? (state.sort.dir > 0 ? " ▲" : " ▼") : "") })))));
-    table.append(el("tbody", {}, rows.slice(0, 300).map((r) => el("tr", {},
-      el("td", { class: "num", text: r.rank }), el("td", {}, nameLink(r.id)),
-      el("td", { class: "num" }, el("span", { class: "tag rk", text: FF.posLabel(r.pos, r.pos_rank) })),
-      el("td", {}, r.tier ? el("span", { class: "tag tier tier-" + r.tier, title: TIER_TITLE, text: r.tier }) : null),
-      el("td", { text: r.team || "" }),
-      el("td", { class: "num", text: fmt(r.age) }), el("td", { class: "num", text: fmt(r.ppg) }), el("td", { class: "num", text: fmt(r.exp_games) }),
-      el("td", { class: "num", title: contextText(r) || NOW_TITLE }, fmt(r.now, 0), r.ctx ? el("span", { class: r.ctx.d > 0 ? "up" : "down", text: r.ctx.d > 0 ? " ▲ " : " ▼ " }) : " ",
-        el("span", { class: "tag rk", text: FF.posLabel(r.pos, r.now_rank) })),
-      el("td", { class: "num" }, fmt(r.value, 0), nearReplacement(r) ? el("span", { class: "tag repl", title: replText(r), text: "≈ repl" }) : null),
-      el("td", { class: "num" }, matchupBadge(r)),
-      el("td", { class: "num", title: roleText(r) || "", text: r.share === null || r.share === undefined ? "" : pct(r.share) + (r.mate ? " ↔" : "") }),
-      el("td", { class: "num" }, el("input", { class: "adj", type: "number", step: "0.5", value: r.adj === undefined ? "" : String(r.adj), placeholder: "0",
-        onchange: (e) => setAdj(r.id, parseFloat(e.target.value)) })),
-      el("td", {}, statusTag(r))))));
+    const sortBy = (k) => { state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : (["ppg", "value", "mu"].includes(k) ? -1 : 1) }; renderValues(); const b = table.querySelector(`[data-key="${k}"]`); if (b) b.focus(); };
+    table.append(el("thead", {}, el("tr", {}, ...COLUMNS.map(([k, lab, num, cls]) =>
+      el("th", { class: `sortable ${num ? "num" : ""} ${cls}`, "aria-sort": key === k ? (dir > 0 ? "ascending" : "descending") : null, title: COLUMN_TITLE[k] },
+        el("button", { "data-key": k, onclick: () => sortBy(k), text: lab + (key === k ? (dir > 0 ? " ▲" : " ▼") : "") }))))));
+    table.append(el("tbody", {}, rows.slice(0, state.limit).map((r) => el("tr", {},
+      el("td", { class: "num muted", text: r.rank }), el("td", {}, posBlock(r.pos, FF.posLabel(r.pos, r.pos_rank))),
+      el("td", {}, el("div", { class: "who" },
+        el("span", { class: "line" }, nameLink(r.id), el("span", { class: "sub", text: r.team || "No team" }), statusTag(r), state.adj.players[r.id] ? el("span", { class: "tag", text: `yours ${signed(state.adj.players[r.id])}` }) : null),
+        el("span", { class: "phone-only" }, matchupBadge(r)), whyLine(r))),
+      el("td", { class: "wide-only" }, matchupBadge(r)),
+      el("td", { class: "wide-only", text: r.tier || "" }),
+      el("td", { class: "num", text: fmt(r.ppg) }),
+      el("td", { class: "num" }, el("span", { class: "big", text: fmt(r.value, 0) })))),
+    rows.length ? null : el("tr", {}, el("td", { colspan: "7", text: "No player matches. Check the spelling or choose another position." }))));
+    const more = $("#values-more"), left = rows.length - state.limit;
+    more.classList.toggle("hidden", left <= 0);
+    more.textContent = `Show ${Math.min(60, left)} more players`;
     $("#matchup-note").textContent =
-      `Matchup: how many fantasy points the ${DATA.as_of.season} week ${DATA.as_of.week} opponent allows to that position vs. the other defenses (100 = easiest, ` +
-      `Favorable ≥ ${MODEL.matchup.favorable}, Tough ≤ ${MODEL.matchup.tough}). In backtests this was a weak predictor: use it as context. ` +
-      `Role: share of team rushes + targets over the last 4 games (↔ = shares touches with a teammate; hover for detail).`;
+      `Opponent compares the fantasy points the week ${WEEK} defense allows to that position with every other defense. In our tests it predicted little, so use it to break ties.`;
+  }
+
+  // ------------------------------------------------------------------ my team (home)
+  const connectButton = () => el("button", { class: "primary", text: "Connect league", onclick: () => { state.connectOpen = true; renderHeader(); $("#username").focus(); } });
+  /* Everybody whose projection rises this week because a teammate is out. */
+  function risers(limit) {
+    return Object.entries(state.values).filter(([, p]) => p.ctx && p.ctx.d >= 1 && p.now > 0 && p.status !== "IR" && p.status !== "Out")
+      .sort((a, b) => b[1].ctx.d - a[1].ctx.d).slice(0, limit).map(([id, p]) => ({ id, ...p }));
+  }
+  function risersCard(limit) {
+    const list = risers(limit), me = myTeam();
+    return el("section", { class: "card" }, el("div", { class: "sheet-head" }, el("h2", { text: "Moving up this week" })),
+      list.length ? el("ul", { class: "notes" }, list.map((p) => {
+        const o = ownerOf(p.id);
+        return el("li", {}, posBlock(p.pos, FF.posLabel(p.pos, state.nowRanks[p.id])), el("div", { class: "who" }, el("span", { class: "line" }, nameLink(p.id), el("span", { class: "sub", text: p.team })), whyLine(p)),
+          state.teams.length ? el("span", { class: "owner" + (o ? "" : " free"), text: !o ? "Free agent" : o === me ? "Yours" : o.name }) : el("span", { class: "owner", text: `${fmt(p.ppg)} pts` }));
+      })) : el("p", { class: "muted", text: "No backup gains a bigger role this week." }));
+  }
+  function callRow(slotText, pos, p) {
+    if (!p) return el("li", { class: "empty" }, el("span", { class: "slot-block", text: slotText }), el("div", { class: "who" }, el("b", { text: "Nobody available" }), el("span", { class: "sub", text: "Look for a free agent" })), el("span"));
+    return el("li", { class: "p-" + pos }, el("span", { class: "slot-block", text: slotText }),
+      el("div", { class: "who" }, el("span", { class: "line" }, nameLink(p.id), el("span", { class: "sub", text: `${p.pos === slotText.replace(/\d+$/, "") ? "" : p.pos + " "}${p.team || ""}` }), statusTag(p)), el("span", { class: "line" }, matchupBadge(p))),
+      el("span", { class: "pts big", title: "Expected points this week, counting the chance he sits out", text: p.plays ? fmt(p.pts) : "–" }));
+  }
+  function standingCard(me) {
+    const needs = FF.teamNeeds(state.teams, state.values, state.ctx, me.rosterId), n = state.teams.length;
+    const order = ["QB", "RB", "WR", "TE", "FLEX", "K", "DEF"], rows = needs.slice().sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+    const weak = needs.find((x) => ["QB", "RB", "WR", "TE"].includes(x.group) && x.rank > 1);
+    return el("section", { class: "card" }, el("div", { class: "sheet-head" }, el("h2", { text: "Where you stand" }), el("span", { class: "muted small", text: "Best at the left" })),
+      el("div", { class: "yards" }, rows.map((r) => el("div", { class: `yard p-${r.group}${weak && r.group === weak.group ? " weak" : ""}` }, posBlock(r.group),
+        el("div", { class: "track", style: `--step: calc((100% - 1px) / ${Math.max(1, n - 1)})` }, el("span", { class: "mark", style: `left: ${n > 1 ? ((r.rank - 1) / (n - 1)) * 100 : 0}%` })),
+        el("span", { class: "place" }, el("b", { text: FF.ordinal(r.rank) }), ` of ${r.of}`)))),
+      weak ? el("button", { class: "primary", text: `Find ${weak.group} trades`, onclick: () => { state.finder.focus = [weak.group]; renderFinderSetup(); $("#finder-team").value = String(me.rosterId); navigate({ page: "trades", tab: "finder" }); runFinder(); } }) : null);
+  }
+  function renderHome() {
+    const root = clear($("#page-team")), me = myTeam();
+    if (!me) {
+      if (state.restoring) { root.append(el("p", { class: "muted", text: "Loading your league…" })); return; }
+      if (!state.teams.length) root.append(risersCard(10), el("a", { class: "button", href: "#/players", text: "See all player values" }));
+      return;
+    }
+    const ranked = FF.powerRankings(state.teams, state.values, state.ctx).find((r) => r.team === me);
+    const wk = FF.weekLineup(me.players, state.values, state.ctx, WEEK, me.reserve, me.taxi), labels = FF.slotLabels(state.league.slots);
+    const gone = wk.lineup.every((x) => !x.player);
+    root.append(
+      el("div", { class: "page-head" }, el("div", {}, el("h1", { text: me.name }), el("p", {}, `${FF.ordinal(ranked.rank)} of ${state.teams.length} in `, el("a", { href: "#/league", text: "power rankings" })))),
+      el("div", { class: "home-grid" },
+        el("div", {}, el("section", { class: "card o1" },
+          el("div", { class: "sheet-head" }, el("h2", { text: `Best lineup for week ${WEEK}` }), el("span", {}, el("span", { class: "big", text: fmt(wk.total) }), " points")),
+          gone ? el("p", { text: "Nobody on your roster has a game left this season." }) : el("ol", { class: "call" }, wk.lineup.map((x, i) => callRow(labels[i], x.player ? x.player.pos : "", x.player)))),
+        el("section", { class: "card o4" }, el("div", { class: "sheet-head" }, el("h2", { text: "Bench" })),
+          el("ul", { class: "call bench" }, wk.bench.map((p) => callRow(p.pos, p.pos, p)), me.reserve.filter((id) => state.values[id]).map((id) => callRow("IR", state.values[id].pos, { id, ...state.values[id], plays: false }))))),
+        el("div", {}, alertsCard(me), standingCard(me), risersCard(6))));
+  }
+  function alertsCard(me) {
+    const off = new Set([...me.reserve, ...me.taxi]), items = [];
+    me.players.filter((id) => state.values[id] && !off.has(id)).forEach((id) => {
+      const p = state.values[id], hasGame = p.wk.some((g) => g[0] === WEEK);
+      const text = p.status ? injuryText(p) || practiceText(p) : !p.opp && !hasGame ? "On bye this week." : p.ctx && Math.abs(p.ctx.d) >= 1 ? contextText(p) : null;
+      if (text) items.push({ id, p, text, order: p.status ? 0 : !p.opp ? 1 : 2 });
+    });
+    items.sort((a, b) => a.order - b.order || b.p.value - a.p.value);
+    return el("section", { class: "card o2" }, el("div", { class: "sheet-head" }, el("h2", { text: "Check before kickoff" })),
+      items.length ? el("ul", { class: "notes" }, items.map(({ id, p, text }) => el("li", {}, posBlock(p.pos), el("div", { class: "who" }, el("span", { class: "line" }, nameLink(id), statusTag(p)), el("span", { class: "sub", text })), el("span"))))
+        : el("p", { class: "muted", text: "Nobody on your roster is hurt or on bye." }));
   }
 
   // ------------------------------------------------------------------ team adjustments
@@ -727,31 +895,72 @@
     const list = clear($("#adj-list"));
     Object.entries(state.adj.teams).forEach(([t, v]) => list.append(el("span", { class: "chip" }, `${t} offense ${signed(v, 0)}%`, el("button", { title: "Remove", text: "×", onclick: () => { delete state.adj.teams[t]; saveAdj(); recompute(); renderAll(); } }))));
     const n = Object.keys(state.adj.players).length;
-    if (n) list.append(el("span", { class: "muted small", text: `${n} player adjustment(s) set in the table below.` }));
+    if (n) list.append(el("span", { class: "muted small", text: `${n} player adjustment(s) set.` }));
   }
 
   // ------------------------------------------------------------------ wiring
-  function moveGlider() {
-    const bar = document.querySelector(".tabs"), on = bar && bar.querySelector("button.active");
-    let g = bar && bar.querySelector(".glider");
-    if (!bar || !on) return;
-    if (!g) { g = document.createElement("span"); g.className = "glider"; bar.prepend(g); }
-    g.style.width = on.offsetWidth + "px"; g.style.transform = `translateX(${on.offsetLeft}px)`;
-    if (on.scrollIntoView) { try { on.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" }); } catch (e) { /* ignore */ } }
+  const PAGES = { // page -> {path segment: tab id}; "" is the page's first tab
+    team: { "": null }, trades: { "": "trade", finder: "finder" }, players: { "": null }, league: { "": "power", schedule: "ros", touches: "usage", charts: "charts" },
+  };
+  const PAGE_TITLE = { team: "My team", trades: "Trades", players: "Players", league: "League" };
+  function parseRoute(hash) {
+    const [path, query] = String(hash || "").replace(/^#\/?/, "").split("?"), [page, seg = ""] = path.split("/");
+    const m = /(?:^|&)player=([^&]+)/.exec(query || ""), player = m && state.values[decodeURIComponent(m[1])] ? decodeURIComponent(m[1]) : null;
+    return PAGES[page] ? { page, tab: PAGES[page][seg] === undefined ? PAGES[page][""] : PAGES[page][seg], player } : { page: "team", tab: null, player };
   }
-  function showTab(name) {
-    document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === name));
-    document.querySelectorAll(".tab").forEach((t) => {
-      const show = t.id === "tab-" + name, wasHidden = t.classList.contains("hidden");
-      t.classList.toggle("hidden", !show);
-      if (show && wasHidden) { // replay the entrance animation, then drop the class so re-renders don't re-animate
-        t.classList.remove("enter"); void t.offsetWidth; t.classList.add("enter");
-        setTimeout(() => t.classList.remove("enter"), 900);
-      }
+  function routeHash(r) {
+    const seg = Object.keys(PAGES[r.page]).find((k) => PAGES[r.page][k] === r.tab) || "";
+    return `#/${r.page}${seg ? "/" + seg : ""}${r.player ? "?player=" + encodeURIComponent(r.player) : ""}`;
+  }
+  function navigate(r, replace) {
+    try { window.history[replace ? "replaceState" : "pushState"](null, "", routeHash(r)); } catch (e) { // some browsers refuse this for a page opened from disk: change the address the plain way
+      try { if (replace) window.location.replace(routeHash(r)); else window.location.hash = routeHash(r); } catch (e2) { /* embedded preview: no address to update */ }
+    }
+    applyRoute(r);
+  }
+  function applyRoute(r) {
+    const prev = state.route, moved = !prev || prev.page !== r.page || (prev.tab || null) !== (r.tab || null);
+    state.route = { page: r.page, tab: r.tab || PAGES[r.page][""], player: r.player || null };
+    if (moved) {
+      if (prev) state.connectOpen = false;
+      document.querySelectorAll(".page").forEach((n) => n.classList.toggle("hidden", n.id !== "page-" + r.page));
+      document.querySelectorAll(".nav a").forEach((n) => { if (n.dataset.nav === r.page) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current"); });
+      document.querySelectorAll(".subnav a").forEach((n) => { if (n.dataset.tab === state.route.tab) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current"); });
+      document.querySelectorAll(".tab").forEach((n) => n.classList.toggle("hidden", n.id !== "tab-" + state.route.tab));
+      if (prev) { try { window.scrollTo(0, 0); } catch (e) { /* not available in tests */ } }
+      renderHeader();
+      if (state.route.tab === "charts") renderCharts();
+      if (state.route.tab === "ros") renderRos();
+    }
+    showPanel(state.route.player);
+    const p = state.route.player && state.values[state.route.player];
+    document.title = `${p ? p.name : PAGE_TITLE[r.page]} | FF Analytics`;
+  }
+  const showTab = (name) => navigate({ page: Object.keys(PAGES).find((k) => Object.values(PAGES[k]).includes(name)), tab: name });
+
+  /* Player search in the top bar: type, arrow keys, Enter. */
+  function wirePlayerSearch() {
+    const input = $("#player-search"), list = $("#player-suggest");
+    let hits = [], at = 0;
+    const close = () => { list.classList.add("hidden"); input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
+    const pick = (id) => { input.value = ""; close(); openPlayerCard(id); };
+    const mark = () => {
+      [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === at)));
+      if (hits.length) input.setAttribute("aria-activedescendant", "ps-" + at);
+    };
+    const draw = () => {
+      hits = FF.searchPlayers(state.values, input.value, 7); at = 0; clear(list);
+      if (!input.value.trim()) return close();
+      hits.forEach((p, i) => list.append(el("li", { role: "option", id: "ps-" + i, onmousedown: (e) => { e.preventDefault(); pick(p.id); } }, posBlock(p.pos), el("span", { text: p.name }), el("span", { class: "muted small", text: p.team || "No team" }))));
+      if (!hits.length) list.append(el("li", { class: "none", text: "No player with that name" }));
+      list.classList.remove("hidden"); input.setAttribute("aria-expanded", "true"); mark();
+    };
+    input.addEventListener("input", draw); input.addEventListener("focus", draw); input.addEventListener("blur", close);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (hits.length) { at = (at + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % hits.length; mark(); } }
+      else if (e.key === "Enter" && hits[at]) { e.preventDefault(); pick(hits[at].id); }
+      else if (e.key === "Escape") { input.value = ""; close(); }
     });
-    moveGlider();
-    if (name === "charts") renderCharts();
-    if (name === "ros") renderRos();
   }
 
   // ------------------------------------------------------------------ season stats (usage) tab
@@ -1048,6 +1257,7 @@
 
   function renderAll() {
     renderHeader();
+    renderHome();
     renderPlayerOptions();
     renderPower();
     renderTradeTeams();
@@ -1056,6 +1266,7 @@
     renderFinderSetup();
     renderAdjustments();
     renderPosFilter();
+    renderHorizon();
     renderValues();
   }
 
@@ -1064,18 +1275,27 @@
     recompute();
     wirePlayerCard();
     $("#season").value = DATA.as_of.season;
-    try { $("#username").value = localStorage.getItem("ff_username") || ""; } catch (e) { /* ignore */ }
+    $("#username").value = store.get("ff_username") || "";
+    state.route = null;
+    state.restoring = !!store.get("ff_league");
 
     $("#connect-btn").addEventListener("click", findLeagues);
     $("#username").addEventListener("keydown", (e) => { if (e.key === "Enter") findLeagues(); });
-    $("#load-league-btn").addEventListener("click", () => loadLeague($("#league-select").value));
+    $("#disconnect-btn").addEventListener("click", disconnect);
+    $("#league-btn").addEventListener("click", () => { state.connectOpen = $("#connect").classList.contains("hidden"); renderHeader(); if (state.connectOpen) { window.scrollTo(0, 0); $("#username").focus(); } });
     $("#load-id-btn").addEventListener("click", () => loadLeague($("#league-id").value.trim()));
 
-    document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
-    moveGlider();
+    document.addEventListener("click", (e) => { // in-page links change section without a reload; the browser keeps Ctrl/Cmd+click
+      const a = e.target.closest && e.target.closest('a[href^="#/"]');
+      if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+      e.preventDefault(); navigate(parseRoute(a.getAttribute("href")));
+    });
+    window.addEventListener("popstate", () => { panelPushed = false; applyRoute(parseRoute(window.location.hash)); });
+    wirePlayerSearch();
+    $("#theme").value = store.get("ff_theme") || "";
+    $("#theme").addEventListener("change", (e) => { const v = e.target.value; store.set("ff_theme", v || null); if (v) document.documentElement.dataset.theme = v; else delete document.documentElement.dataset.theme; });
     let rz = null;
-    window.addEventListener("resize", () => { moveGlider(); clearTimeout(rz); rz = setTimeout(() => { if (!$("#tab-charts").classList.contains("hidden")) renderCharts(); }, 200); });
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(moveGlider);
+    window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (state.route.tab === "charts") renderCharts(); }, 200); });
 
     $("#me-select").addEventListener("change", (e) => {
       state.trade.meId = e.target.value;
@@ -1090,7 +1310,8 @@
     });
     wireSearch("give");
     wireSearch("get");
-    $("#values-search").addEventListener("input", (e) => { state.q = e.target.value; renderValues(); });
+    $("#values-search").addEventListener("input", (e) => { state.q = e.target.value; state.limit = 60; renderValues(); });
+    $("#values-more").addEventListener("click", () => { state.limit += 60; renderValues(); });
     $("#finder-team").addEventListener("change", () => { $("#finder-results").textContent = ""; renderFinderSetup(); });
     $("#finder-run").addEventListener("click", runFinder);
     $("#usage-team").addEventListener("change", (e) => { state.usage.team = e.target.value; renderUsageTable(); });
@@ -1105,7 +1326,8 @@
     $("#chart-min").addEventListener("input", (e) => { state.charts.min[state.charts.kind] = Number(e.target.value); renderCharts(); });
     renderAll();
     renderUsageSetup();
-    renderCharts();
+    applyRoute(parseRoute(window.location.hash));
+    if (state.restoring) loadLeague(store.get("ff_league"));
   }
 
   init();

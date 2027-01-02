@@ -2,54 +2,62 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>FF Analytics: power rankings, trade calculator, trade finder</title>
-  <meta name="description" content="Fantasy football analytics on open NFL data: connect your Sleeper league for power rankings and a roster-aware trade calculator.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>FF Analytics</title>
+  <meta name="description" content="Your best lineup this week, trades that help your team and up-to-date player values. Connect your Sleeper league, no login needed.">
+  <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script>try { var t = localStorage.getItem("ff_theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) { /* storage may be blocked */ }</script>
 </head>
 <body>
-  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-  <header class="top">
-    <h1>FF <span>Analytics</span></h1>
-    <p class="muted" id="asof"></p>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-in">
+      <a class="brand" href="#/team">FF Analytics</a>
+      <nav class="nav" aria-label="Main">
+        <a href="#/team" data-nav="team"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c0-4 3.5-6 8-6s8 2 8 6M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>My team</a>
+        <a href="#/trades" data-nav="trades"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>Trades</a>
+        <a href="#/players" data-nav="players"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>Players</a>
+        <a href="#/league" data-nav="league"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-7M12 20V4M19 20v-11"/></svg>League</a>
+      </nav>
+      <div class="finder-box">
+        <input id="player-search" type="search" role="combobox" aria-label="Find a player" aria-expanded="false" aria-controls="player-suggest" aria-autocomplete="list" placeholder="Find a player" autocomplete="off">
+        <ul id="player-suggest" class="suggest hidden" role="listbox" aria-label="Players"></ul>
+      </div>
+      <button id="league-btn" aria-expanded="false" aria-controls="connect">Connect league</button>
+    </div>
   </header>
 
-  <main>
-    <section class="card" id="connect">
-      <h2>Connect your Sleeper league</h2>
-      <p class="muted small">Read-only and no login: Sleeper's public API is queried straight from your browser. Nothing is stored except your username.</p>
+  <main id="main" tabindex="-1">
+    <section class="card hidden" id="connect" aria-labelledby="connect-title">
+      <h2 id="connect-title">Connect your Sleeper league</h2>
+      <p class="muted" id="connect-sub">See your best lineup, where your team is weak and who to trade for. No login: it only reads public league data.</p>
       <div class="row">
-        <label>Sleeper username <input id="username" autocomplete="off" placeholder="e.g. your_username"></label>
-        <label>Season <input id="season" type="number" min="2017" max="2030" class="narrow"></label>
+        <label>Sleeper username <input id="username" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
         <button id="connect-btn" class="primary">Find my leagues</button>
+        <button id="disconnect-btn" class="hidden">Disconnect</button>
       </div>
-      <div class="row hidden" id="league-row">
-        <label>League <select id="league-select"></select></label>
-        <button id="load-league-btn">Load league</button>
-      </div>
-      <details class="small"><summary>Or use a league ID</summary>
-        <div class="row"><label>League ID <input id="league-id" autocomplete="off" inputmode="numeric" placeholder="from the Sleeper league URL"></label>
-        <button id="load-id-btn">Load</button></div>
+      <div class="hidden" id="league-row"><p>Which league?</p><div class="league-list" id="league-list"></div></div>
+      <div class="hidden" id="me-row"><p>Which team is yours?</p><div class="league-list" id="me-list"></div></div>
+      <details class="more"><summary>Use a league ID or another season</summary>
+        <div class="row">
+          <label>League ID <input id="league-id" autocomplete="off" inputmode="numeric"></label>
+          <button id="load-id-btn">Load league</button>
+          <label>Season <input id="season" type="number" min="2017" max="2030" class="narrow"></label>
+        </div>
+        <p class="muted small">The league ID is the long number in your Sleeper league's web address.</p>
       </details>
       <p id="status" class="status" role="status"></p>
       <ul id="warnings" class="warnings"></ul>
     </section>
 
-    <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="power" class="active">Power rankings</button>
-      <button role="tab" data-tab="trade">Trade calculator</button>
-      <button role="tab" data-tab="finder">Trade finder</button>
-      <button role="tab" data-tab="values">Player values</button>
-      <button role="tab" data-tab="usage">Season stats</button>
-      <button role="tab" data-tab="charts">Stats charts</button>
-      <button role="tab" data-tab="ros">ROS</button>
-    </nav>
+    <section id="page-team" class="page"></section>
 
-    <section id="tab-power" class="tab"></section>
-
+    <section id="page-trades" class="page hidden">
+      <div class="page-head"><h1>Trades</h1></div>
+      <nav class="subnav" aria-label="Trades"><a href="#/trades" data-tab="trade">Check a trade</a><a href="#/trades/finder" data-tab="finder">Find trades</a></nav>
     <section id="tab-trade" class="tab hidden">
       <div class="card">
-        <h2>Trade calculator</h2>
         <p class="muted small">Add players by name (works without Sleeper), or pick teams from your league to see how the trade changes <em>both</em> lineups.</p>
         <div class="row hidden" id="trade-teams">
           <label>Your team <select id="me-select"></select></label>
@@ -76,7 +84,6 @@
 
     <section id="tab-finder" class="tab hidden">
       <div class="card">
-        <h2>Trade finder</h2>
         <p class="muted small">Finds trades that fix the weakest spots of your lineup without gutting the other team. Needs a connected league.</p>
         <div class="row">
           <label>Your team <select id="finder-team"></select></label>
@@ -87,47 +94,45 @@
       </div>
       <div id="finder-results"></div>
     </section>
+    </section>
 
-    <section id="tab-values" class="tab hidden">
-      <div class="card">
-        <h2>Player values</h2>
-        <p class="muted small"><strong>Value</strong> = projected rest-of-season points above a replacement-level player, given expected games played (injury risk included). <strong>Now</strong> = the same for this week only (0 on a bye): a backup whose starter just got hurt jumps here first (▲ = teammates out, ▼ = teammates back). Trades use Value.</p>
-        <details class="adjust-box">
-          <summary><strong>Ball knowledge</strong> <span class="muted small">(change a player's or a whole team's projection with what you know that the stats don't)</span></summary>
-          <p class="muted small">Type a ±PPG in the “Adj” column of any player (e.g. +2 for a rising role), or scale a whole offense by a % (e.g. +8% for an improved offense).
-            Everything (values, power rankings, trades, finder) recalculates. Saved in this browser only.</p>
-          <div class="row">
-            <label>Team <select id="adj-team"></select></label>
-            <label>Offense % <input id="adj-pct" type="number" step="1" class="narrow" placeholder="+8"></label>
-            <button id="adj-add">Apply to team</button>
-            <button id="adj-reset">Clear all adjustments</button>
-          </div>
-          <div class="chips" id="adj-list"></div>
-        </details>
-        <div class="row">
+    <section id="page-players" class="page hidden">
+      <div class="page-head">
+        <div><h1>Players</h1><p id="values-sub"></p></div>
+        <div class="seg" id="horizon" role="group" aria-label="Value over"></div>
+      </div>
+      <div class="card values-card">
+        <div class="toolbar">
           <div class="pills" id="pos-filter"></div>
-          <input id="values-search" placeholder="Filter by name…" autocomplete="off">
+          <input id="values-search" aria-label="Filter this list by name" placeholder="Filter by name" autocomplete="off">
         </div>
         <div class="table-wrap"><table id="values-table"></table></div>
-        <p class="muted small" id="matchup-note"></p>
+        <div class="foot">
+          <button id="values-more">Show more players</button>
+          <details class="more"><summary>How value works</summary>
+            <p>Value is how many points a player gives you above someone you could pick up for free at his position, counting the chance he misses games. <b>This week</b> looks at the next game only, so a backup jumps as soon as the starter is ruled out. <b>Rest of season</b> adds up every game left, and it is what trades use.</p>
+            <p id="matchup-note"></p>
+          </details>
+          <details class="more adjust-box"><summary>Adjust a whole offense</summary>
+            <p>Know something the stats don't? Raise or lower every player on a team. To change one player, open his card. Saved in this browser only.</p>
+            <div class="row">
+              <label>Team <select id="adj-team"></select></label>
+              <label>Change in % <input id="adj-pct" type="number" step="1" class="narrow" placeholder="+8"></label>
+              <button id="adj-add">Apply to team</button>
+              <button id="adj-reset">Clear all adjustments</button>
+            </div>
+            <div class="chips" id="adj-list"></div>
+          </details>
+        </div>
       </div>
     </section>
 
-    <section id="tab-usage" class="tab hidden">
-      <div class="card">
-        <h2>Season stats</h2>
-        <p class="muted small">How touches and targets are actually split on a team, this season. Pick a team and a position.</p>
-        <div class="row">
-          <label>Team <select id="usage-team"></select></label>
-          <div class="pills" id="usage-pos"></div>
-        </div>
-        <div class="table-wrap"><table id="usage-table"></table></div>
-        <p class="muted small" id="usage-note"></p>
-      </div>
-    </section>
+    <section id="page-league" class="page hidden">
+      <div class="page-head"><h1>League</h1></div>
+      <nav class="subnav" aria-label="League"><a href="#/league" data-tab="power">Power rankings</a><a href="#/league/schedule" data-tab="ros">Schedule left</a><a href="#/league/touches" data-tab="usage">Touches and targets</a><a href="#/league/charts" data-tab="charts">Charts</a></nav>
+      <section id="tab-power" class="tab"></section>
     <section id="tab-ros" class="tab hidden">
       <div class="card">
-        <h2>Rest of season</h2>
         <p class="muted small">How hard is the schedule each team still has to play? Pick a view; the dashed line is the league average.</p>
         <div id="ros-kind" class="chart-groups"></div>
         <h3 id="ros-title" class="chart-title"></h3>
@@ -137,9 +142,20 @@
       </div>
     </section>
 
+    <section id="tab-usage" class="tab hidden">
+      <div class="card">
+        <p class="muted small">How touches and targets are actually split on a team, this season. Pick a team and a position.</p>
+        <div class="row">
+          <label>Team <select id="usage-team"></select></label>
+          <div class="pills" id="usage-pos"></div>
+        </div>
+        <div class="table-wrap"><table id="usage-table"></table></div>
+        <p class="muted small" id="usage-note"></p>
+      </div>
+    </section>
+
     <section id="tab-charts" class="tab hidden">
       <div class="card">
-        <h2>Stats charts</h2>
         <p class="muted small">How efficient are players and teams this season? Built from nflverse play-by-play. Hover a dot for the numbers.</p>
         <div class="row">
           <div id="chart-kind" class="chart-groups"></div>
@@ -152,17 +168,20 @@
         <p class="muted small"><b>EPA</b> = Expected Points Added: how many points a play adds compared with what an average team would score from that situation. <b>CPOE</b> = Completion % Over Expected: completion rate compared with what the throw's difficulty predicts. <b>Success rate</b> = share of plays that kept the offense on schedule.</p>
       </div>
     </section>
+    </section>
   </main>
 
-  <footer class="muted small">
-    Data: <a href="https://github.com/nflverse">nflverse</a> (CC-BY 4.0) and the read-only <a href="https://docs.sleeper.com/">Sleeper API</a> (non-commercial use).
-    Expert consensus: <a href="https://www.fantasypros.com/">FantasyPros</a> via <a href="https://github.com/dynastyprocess/data">DynastyProcess</a>, blended into the projection.
-    Values are projections, not advice. <a href="https://github.com/YOUR-USER/fantasy-football-analytics">Source code</a>.
+  <footer>
+    <div>
+      <p id="asof"></p>
+      <p>Data: <a href="https://github.com/nflverse">nflverse</a> (CC-BY 4.0) and the <a href="https://docs.sleeper.com/">Sleeper API</a>. Expert consensus: <a href="https://www.fantasypros.com/">FantasyPros</a> via <a href="https://github.com/dynastyprocess/data">DynastyProcess</a>. Values are projections, not advice. <a href="https://github.com/Dicanmor/fantasy-football-analytics">Source code</a></p>
+    </div>
+    <label>Theme <select id="theme"><option value="">Same as device</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </footer>
 
-  <div id="player-modal" class="modal hidden">
+  <div id="player-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="pc-name">
     <div class="modal-box">
-      <button id="player-modal-close" class="modal-close" aria-label="Close">×</button>
+      <button id="player-modal-close" class="modal-close">Close</button>
       <div id="player-modal-body"></div>
     </div>
   </div>

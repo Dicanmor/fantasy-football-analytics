@@ -216,6 +216,17 @@ assert.deepStrictEqual(FF.searchPlayers({ a: p("RB", 10, 1, "Jahmyr Gibbs"), b: 
   await assert.rejects(s.getUser("ghost"), (e) => e.kind === "not_found");
   await assert.rejects(FF.createSleeper("https://x/v1", async () => { throw new TypeError("Failed to fetch"); }).getUser("a"), (e) => e.kind === "network");
   await assert.rejects(FF.createSleeper("https://x/v1", async () => ({ ok: false, status: 500 })).getUser("a"), (e) => e.kind === "http");
-  console.log("core.test.js: all checks passed");
+  // ---- weekLineup: byes, ruled-out, IR and taxi players never start; flex takes the best one left
+{
+  const mk = (pos, ppg, p = 1, wk = 5) => ({ pos, ppg, avail: 1, wk: [[wk, ppg, p]] });
+  const values = { q: mk("QB", 18), r1: mk("RB", 20, 0), r2: mk("RB", 12), r3: mk("RB", 11), r4: mk("RB", 25, 1, 6), r5: mk("RB", 30), r6: mk("RB", 29), w: mk("WR", 14, 0.5) };
+  const ctx = { elig: { QB: ["QB"], RB: ["RB"], FLEX: ["RB", "WR", "TE"], TE: ["TE"] }, repl: {}, league: { slots: ["QB", "RB", "FLEX", "TE"] } };
+  const r = FF.weekLineup(Object.keys(values), values, ctx, 5, ["r5"], ["r6"]);
+  assert.deepStrictEqual(r.lineup.map((x) => x.player && x.player.id), ["q", "r2", "r3", null]);
+  assert.strictEqual(r.total, 41);
+  assert.deepStrictEqual(r.bench.map((p) => p.id).sort(), ["r1", "r4", "w"]);
+}
+
+console.log("core.test.js: all checks passed");
 })().catch((e) => { console.error(e); process.exit(1); });
 

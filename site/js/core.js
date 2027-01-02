@@ -111,6 +111,26 @@
     };
   }
 
+  /* Best lineup for ONE week: starters by expected points that week (P(plays) x ppg), byes and ruled-out players left out.
+   * values[id].wk = [[week, ppg, P(plays)], ...]; IR and taxi players cannot start. */
+  function weekLineup(ids, values, ctx, week, ir = [], taxi = []) {
+    const { elig, league } = ctx, off = new Set([...ir, ...taxi]);
+    const all = ids.filter((i) => values[i] && !off.has(i)).map((i) => {
+      const g = values[i].wk.find((x) => x[0] === week);
+      return { id: i, ...values[i], plays: !!g && g[2] > 0.05, pts: g ? g[1] * g[2] : 0 };
+    }).sort((a, b) => b.pts - a.pts);
+    const pool = all.filter((p) => p.plays), slots = league.slots, chosen = new Array(slots.length).fill(null);
+    slots.map((_, i) => i).sort((a, b) => elig[slots[a]].length - elig[slots[b]].length || a - b).forEach((i) => {
+      const k = pool.findIndex((p) => elig[slots[i]].includes(p.pos));
+      if (k >= 0) chosen[i] = pool.splice(k, 1)[0];
+    });
+    const used = new Set(chosen.filter(Boolean).map((p) => p.id));
+    return {
+      lineup: slots.map((slot, i) => ({ slot, player: chosen[i] })), bench: all.filter((p) => !used.has(p.id)),
+      total: chosen.reduce((s, p) => s + (p ? p.pts : 0), 0),
+    };
+  }
+
   function powerRankings(teams, values, ctx) {
     return teams
       .map((t) => ({ team: t, ...teamPower(t.players, values, ctx, t.reserve, t.taxi) }))
@@ -648,7 +668,7 @@
 
 
   return {
-    replacementRank, replacementLevels, valuesForLeague, pAtLeast, teamPower, powerRankings, slotLabels,
+    replacementRank, replacementLevels, valuesForLeague, pAtLeast, teamPower, weekLineup, powerRankings, slotLabels,
     evaluateValue, evaluateTrade, verdictFor, teamNeeds, findTrades, matchupLabel, parseLeague, buildTeams,
     searchPlayers, createSleeper, SleeperError, FAIR_TOLERANCE, computeRanks, computeNowRanks, computeTiers, posLabel, applyTrade, leagueRanks,
     niceTicks, axisRange, linearFit, scatterLayout, barLayout, tradeBreakdown, flipPoint, weeklyRange, ordinal,

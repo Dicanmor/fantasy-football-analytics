@@ -39,7 +39,7 @@ function makeFetch(mode) {
   };
 }
 
-async function open(mode) {
+async function open(mode, saved = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
@@ -48,8 +48,9 @@ async function open(mode) {
     runScripts: "dangerously", resources: "usable", virtualConsole: vc, pretendToBeVisual: true,
     beforeParse(w) {
       w.fetch = makeFetch(mode);
-      const mem = {}; // jsdom has no localStorage for file:// pages; provide a minimal one
-      Object.defineProperty(w, "localStorage", { value: { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } } });
+      const mem = { ...saved }; // jsdom has no localStorage for file:// pages; provide a minimal one
+      Object.defineProperty(w, "localStorage", { value: { getItem: (k) => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } } });
+      w.scrollTo = () => {};
     },
   });
   await new Promise((r) => dom.window.addEventListener("load", r));
@@ -62,8 +63,10 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
 (async () => {
   // ---- happy path
   let { w, d, errors } = await open("ok");
-  assert.match(d.querySelector("#asof").textContent, /week \d+ · PPR · 12 teams/);
-  assert.ok(d.querySelectorAll("#values-table tbody tr").length > 100, "values table renders");
+  assert.match(d.querySelector("#asof").textContent, /week \d+ of \d+\. PPR, 12 teams/);
+  assert.ok(d.querySelectorAll("#values-table tbody tr").length === 60, "values table renders");
+  assert.match(d.querySelector("#page-team").textContent, /Moving up this week/, "a visitor without a league still gets content");
+  assert.ok(!d.querySelector("#connect").classList.contains("hidden"), "and the form to connect one");
   assert.match(d.querySelector("#tab-power").textContent, /Connect a Sleeper league/);
   assert.ok([...d.querySelectorAll("#pos-filter button")].some((b) => b.textContent === "DEF") && [...d.querySelectorAll("#pos-filter button")].some((b) => b.textContent === "K"));
 
@@ -72,6 +75,17 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   await tick(120);
   assert.match(d.querySelector("#status").textContent, /Loaded "My League" \(4 teams\)/);
   assert.match(d.querySelector("#asof").textContent, /4 teams.*3 IR/);
+  // home: the week's lineup in real slots, the connect form out of the way, one line per position
+  const home = d.querySelector("#page-team");
+  assert.ok(d.querySelector("#connect").classList.contains("hidden"), "the connect form closes once the league is loaded");
+  assert.strictEqual(d.querySelector("#league-btn").textContent, "My League");
+  assert.deepStrictEqual([...home.querySelectorAll("ol.call .slot-block")].map((x) => x.textContent), ["QB", "RB1", "RB2", "WR1", "WR2", "TE", "FLEX", "K", "DEF"]);
+  assert.match(home.textContent, /\d(st|nd|rd|th) of 4/);
+  assert.strictEqual(home.querySelectorAll(".yard").length, 7);
+  assert.strictEqual(w.localStorage.getItem("ff_league"), "L1", "the league is remembered");
+  click(w, d.querySelector('.nav a[data-nav="league"]'));
+  assert.ok(!d.querySelector("#page-league").classList.contains("hidden") && home.classList.contains("hidden"));
+  assert.strictEqual(w.location.hash, "#/league");
   const rows = [...d.querySelectorAll("#tab-power tbody tr.clickable")];
   assert.strictEqual(rows.length, 4);
   assert.ok(d.querySelector("#tab-power tr.me"), "my team highlighted");
@@ -93,7 +107,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   assert.match(d.querySelector("#tab-power").textContent, /Taxi/);                  // team 3 has a taxi player
 
   // trade tab: pick players from both rosters
-  click(w, d.querySelector('.tabs button[data-tab="trade"]'));
+  click(w, d.querySelector('.subnav a[data-tab="trade"]'));
   assert.strictEqual(d.querySelector("#me-select").value, "2");
   const giveBtns = d.querySelectorAll("#give-roster button"), getBtns = d.querySelectorAll("#get-roster button");
   assert.ok(giveBtns.length >= 5 && getBtns.length >= 5);
@@ -156,7 +170,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   assert.deepStrictEqual(errors, [], "trade simulation did not throw: " + errors.join("; "));
 
   // trade finder
-  click(w, d.querySelector('.tabs button[data-tab="finder"]'));
+  click(w, d.querySelector('.subnav a[data-tab="finder"]'));
   assert.ok(d.querySelectorAll("#finder-needs .need").length >= 5, "needs by lineup group");
   click(w, d.querySelector("#finder-run"));
   const found = d.querySelector("#finder-results").textContent;
@@ -169,72 +183,80 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   }
 
   // team-level adjustment
-  click(w, d.querySelector('.tabs button[data-tab="values"]'));
-  const valuesBefore = d.querySelector("#values-table tbody tr td:nth-child(8)").textContent;
+  click(w, d.querySelector('.nav a[data-nav="players"]'));
   d.querySelector("#adj-team").value = data.players[rb[0]].team;
   d.querySelector("#adj-pct").value = "20";
   click(w, d.querySelector("#adj-add"));
   assert.ok(d.querySelector("#adj-list").textContent.includes("+20%"));
-  assert.ok(d.querySelector("#matchup-note").textContent.includes("Favorable ≥ 67"));
+  assert.ok(d.querySelector("#matchup-note").textContent.includes("break ties"));
   click(w, d.querySelector("#adj-reset"));
   assert.strictEqual(d.querySelector("#adj-list").textContent, "");
 
-  // values tab: filter + sort
-  click(w, [...d.querySelectorAll("#pos-filter button")].find((b) => b.textContent === "DEF"));
-  assert.strictEqual(d.querySelectorAll("#values-table tbody tr").length, 32);
-  click(w, [...d.querySelectorAll("#pos-filter button")].find((b) => b.textContent === "TE"));
-  const tePos = [...d.querySelectorAll("#values-table tbody tr")].map((r) => r.children[2].textContent); // #, name, then Pos column (rank badge, e.g. "TE5")
-  assert.ok(tePos.length > 10 && tePos.every((p) => p.startsWith("TE")));
-  // default order = ranking order: position ranks go up one by one (a block of 0-value players must not shuffle them)
-  const teNums = tePos.map((p) => parseInt(p.slice(2), 10));
-  assert.deepStrictEqual(teNums, teNums.slice().sort((a, b) => a - b), "TE rows are listed in rank order");
-  const overall = [...d.querySelectorAll("#values-table tbody tr")].map((r) => parseInt(r.children[0].textContent, 10));
-  assert.deepStrictEqual(overall, overall.slice().sort((a, b) => a - b), "# column is ascending");
+  // players: filter, rank order, more rows, horizon switch
+  const posBtn = (t) => [...d.querySelectorAll("#pos-filter button")].find((b) => b.textContent === t);
+  const body = () => [...d.querySelectorAll("#values-table tbody tr")];
+  click(w, posBtn("DEF"));
+  assert.strictEqual(body().length, 32);
+  click(w, posBtn("TE"));
+  for (const horizon of ["Rest of season", "This week"]) {
+    click(w, [...d.querySelectorAll("#horizon button")].find((b) => b.textContent === horizon));
+    const labels = body().map((x) => x.children[1].textContent);
+    assert.ok(labels.length > 10 && labels.every((p) => /^TE\d+$/.test(p)));
+    const nums = labels.map((p) => parseInt(p.slice(2), 10)), overall = body().map((x) => parseInt(x.children[0].textContent, 10));
+    assert.deepStrictEqual(nums, nums.slice().sort((a, b) => a - b), horizon + ": TE rows are listed in rank order");
+    assert.deepStrictEqual(overall, overall.slice().sort((a, b) => a - b), horizon + ": # column is ascending");
+  }
+  click(w, posBtn("All"));
+  assert.strictEqual(body().length, 60);
+  click(w, d.querySelector("#values-more"));
+  assert.strictEqual(body().length, 120, "show more adds rows");
 
-  // rank/tier badges and the player-card modal
-  const posBadge = d.querySelector("#values-table tbody tr td:nth-child(3) .tag");
-  assert.match(posBadge.textContent, /^TE\d+$/);
-  const nameBtn = d.querySelector("#values-table tbody tr button.link");
-  click(w, nameBtn);
+  // player panel: opens with its own URL, loads the weeks, edits an adjustment, closes with Escape
   const modal = d.querySelector("#player-modal");
-  assert.ok(!modal.classList.contains("hidden"), "player card opens");
-  assert.match(modal.textContent, /Proj PPG/);
-  assert.match(modal.textContent, /Tier/);
-
-  // player card "Week by week" tab: lazy-fetches player_weeks.json and renders a table (or the empty-state message)
-  const weekTabBtn = [...d.querySelectorAll("#player-modal .pc-tab")].find((b) => b.textContent === "Week by week");
-  click(w, weekTabBtn);
-  await tick(60);
-  const pcBody = d.querySelector("#pc-body");
-  assert.ok(pcBody.querySelector(".weekly-table") || /No weekly history/.test(pcBody.textContent), "weekly tab renders a table or the empty-state message");
-  click(w, d.querySelector("#player-modal-close"));
-
-  // QB weekly table shows passing stats (ATT/CMP/YD/TD/INT), not the RB/WR receiving columns
-  click(w, [...d.querySelectorAll("#pos-filter button")].find((b) => b.textContent === "QB"));
   click(w, d.querySelector("#values-table tbody button.link"));
-  click(w, [...d.querySelectorAll("#player-modal .pc-tab")].find((b) => b.textContent === "Week by week"));
+  assert.ok(!modal.classList.contains("hidden"), "player panel opens");
+  assert.match(w.location.hash, /^#\/players\?player=/);
+  assert.match(modal.textContent, /this week[\s\S]*rest of season[\s\S]*Why this projection/);
+  const pid = decodeURIComponent(w.location.hash.split("player=")[1]);
+  change(w, d.querySelector("#pc-adj"), "2");
+  assert.strictEqual(JSON.parse(w.localStorage.getItem("ff_adj_v1")).players[pid], 2);
+  assert.ok(!modal.classList.contains("hidden"), "panel stays open after an adjustment");
+  change(w, d.querySelector("#pc-adj"), "");
   await tick(60);
-  const qbTable = d.querySelector("#pc-body .weekly-table");
+  assert.ok(modal.querySelector(".wk-chart svg") || /No weekly history/.test(modal.textContent), "points by week or the reason there are none");
+  d.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.ok(modal.classList.contains("hidden"), "Escape closes the panel");
+  await tick(60);
+  assert.strictEqual(w.location.hash, "#/players");
+
+  // player search from any page; a QB's full table shows passing columns
+  const search = d.querySelector("#player-search");
+  search.value = data.players[qb[0]].name.slice(0, 8);
+  search.dispatchEvent(new w.Event("input", { bubbles: true }));
+  assert.ok(d.querySelectorAll("#player-suggest li").length >= 1);
+  search.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.ok(!modal.classList.contains("hidden") && /QB/.test(modal.querySelector(".pc-head").textContent));
+  await tick(60);
+  const qbTable = modal.querySelector(".weekly-table");
   if (qbTable) {
     assert.match(qbTable.querySelectorAll("thead tr")[0].textContent, /PASS/);
     assert.doesNotMatch(qbTable.querySelectorAll("thead tr")[0].textContent, /RECEIVING/);
-    assert.match(qbTable.querySelectorAll("thead tr")[1].textContent, /CMP/);
   }
-  assert.deepStrictEqual(errors, [], "QB weekly tab did not throw: " + errors.join("; "));
   click(w, d.querySelector("#player-modal-close"));
-  assert.ok(modal.classList.contains("hidden"), "player card closes");
+  assert.ok(modal.classList.contains("hidden"), "Close closes the panel");
+  await tick(60);
 
   assert.deepStrictEqual(errors, [], "no script errors: " + errors.join("; "));
 
   // Season stats tab: team + position selectors, table renders (or the empty-state note) without throwing
-  click(w, d.querySelector('.tabs button[data-tab="usage"]'));
+  click(w, d.querySelector('.subnav a[data-tab="usage"]'));
   await tick(60);
   assert.ok(!d.querySelector("#tab-usage").classList.contains("hidden"));
   assert.match(d.querySelector("#usage-note").textContent, /Routes|No data/);
   assert.deepStrictEqual(errors, [], "usage tab did not throw: " + errors.join("; "));
 
   // Stats charts tab: renders an SVG scatter (or the "no data yet" note) for every chart kind without throwing
-  click(w, d.querySelector('.tabs button[data-tab="charts"]'));
+  click(w, d.querySelector('.subnav a[data-tab="charts"]'));
   await tick(60);
   assert.ok(!d.querySelector("#tab-charts").classList.contains("hidden"));
   const kinds = [...d.querySelectorAll("#chart-kind button")];
@@ -247,7 +269,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   assert.deepStrictEqual(errors, [], "charts tab did not throw: " + errors.join("; "));
 
   // ROS tab: the four views render a bar per team (or explain why not) without throwing
-  click(w, d.querySelector('.tabs button[data-tab="ros"]'));
+  click(w, d.querySelector('.subnav a[data-tab="ros"]'));
   await tick(60);
   assert.ok(!d.querySelector("#tab-ros").classList.contains("hidden"));
   const rosKinds = [...d.querySelectorAll("#ros-kind button")];
@@ -259,6 +281,26 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   }
   assert.deepStrictEqual(errors, [], "ROS tab did not throw: " + errors.join("; "));
 
+  // ---- a returning visitor: the saved league loads by itself, and disconnecting forgets it
+  ({ w, d, errors } = await open("ok", { ff_league: "L1", ff_username: "diego", ff_user_id: "u2" }));
+  await tick(120);
+  assert.strictEqual(d.querySelector("#league-btn").textContent, "My League");
+  assert.ok(d.querySelector("#page-team ol.call"), "straight to my lineup");
+  click(w, d.querySelector("#disconnect-btn"));
+  assert.strictEqual(w.localStorage.getItem("ff_league"), null);
+  assert.match(d.querySelector("#page-team").textContent, /Moving up this week/);
+
+  // ---- loaded by ID without a username: it asks which team is yours
+  ({ w, d, errors } = await open("ok"));
+  d.querySelector("#league-id").value = "L1";
+  click(w, d.querySelector("#load-id-btn"));
+  await tick(120);
+  const pick = [...d.querySelectorAll("#me-list button")];
+  assert.strictEqual(pick.length, 4);
+  click(w, pick[0]);
+  assert.match(d.querySelector("#page-team h1").textContent, /Owner1/);
+  assert.deepStrictEqual(errors, []);
+
   // ---- Sleeper unreachable (e.g. CORS): clear message, page still usable
   ({ w, d, errors } = await open("offline"));
   d.querySelector("#username").value = "diego";
@@ -267,7 +309,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   const st = d.querySelector("#status");
   assert.match(st.textContent, /could not reach Sleeper/);
   assert.ok(st.classList.contains("error"));
-  assert.ok(d.querySelectorAll("#values-table tbody tr").length > 100);
+  assert.strictEqual(d.querySelectorAll("#values-table tbody tr").length, 60);
   assert.deepStrictEqual(errors, []);
 
   console.log("smoke.test.js: all checks passed");

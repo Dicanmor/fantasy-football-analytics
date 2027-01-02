@@ -12,7 +12,7 @@ The goal is a fast, easy-to-use website that answers the questions I actually as
 | **Data pipeline** | Reproducible download of play-by-play, player stats, injuries, snap counts, rosters, team stats and opportunity data | ✅ Done |
 | **Matchup guide** | How many fantasy points does each defense allow to each position? Shown as a 0-100 score with Favorable / Medium / Tough labels | 🟡 Works, but a weak predictor (see below): used as context |
 | **Injury analysis** | How long do injuries last, how do stats change after a return, does injury history predict anything? | ✅ Done (findings below) |
-| **Player value model** | Rest-of-season points over replacement, rank/position badges, S-F tiers, and your own adjustments | ✅ v2.1 (ramp fix + tiers) |
+| **Player value model** | Two values per player, **Now** (next 3 weeks) and rest of season, that react to teammates' injuries; rank/position badges, S-F tiers, and your own adjustments | ✅ v3 |
 | **Team power rankings** | Rank every team by lineup (flex, K, DEF, IR aware) and depth | ✅ v2 |
 | **Trade calculator** | Value exchanged **and** the effect on both lineups, color-coded, chained trade simulation, a player card with a weekly game log | ✅ v2.2 |
 | **Trade finder** | Trades that fix the weakest spots of your lineup without gutting the other team | ✅ |
@@ -30,6 +30,8 @@ All raw data comes from **nflverse** through the [`nflreadpy`](https://github.co
 | `pbp`, `player_stats`, `schedules` | Matchup guide (what defenses allow), season usage tab (target quality) |
 | `injuries`, `rosters_weekly`, `snap_counts`, `players` | Injury history, IR stints, age, return to normal workload, season usage snap share |
 | `ff_opportunity`, `ff_playerids` | Expected fantasy points, player value, ID mapping across sources |
+| `depth_charts` | Who starts when the quarterback is out |
+| `ff_rankings` | Expert consensus (FantasyPros, weekly history kept by [DynastyProcess](https://github.com/dynastyprocess/data)): blended into the projection, never republished as ranks |
 | `ngs_receiving`, `ftn_charting` | Season usage tab: ADOT, air yards share, catchable target share |
 
 Design choices worth knowing:
@@ -115,36 +117,79 @@ workflow, so it grows on its own from the day it starts (the past is covered by 
 Tried and rejected: down-weighting games played hurt (on the report and < 50% of his median snaps). Backtest 2022-2025:
 MAE 2.808 -> 2.811 and over-projection grew, so those games are not noise and are kept at full weight.
 
-## Player value model (v2)
+## Player value model (v3)
 
 Default league: **PPR, 1 QB / 2 RB / 2 WR / 1 TE / 1 FLEX / 1 K / 1 DEF, 5 bench, 3 IR, 12 teams** (`ff/league.py`). The website does not
 use this default: it reads the connected Sleeper league's real lineup (`roster_positions`: any mix of FLEX / SUPER_FLEX / REC_FLEX /
 WRRB_FLEX, K, DEF), bench size, IR and taxi slots, and recomputes replacement levels for that league in the browser.
 
 ```
-value = max(0, (projected PPG - replacement PPG) x expected games played)      # rest-of-season points over replacement
+PPG of a week = his own projection + work inherited from teammates who are out that week, moved 70% of the way to the experts
+value         = sum over the weeks left (through 17) of  P(he plays) x max(0, PPG of that week - replacement PPG)
+now           = the same sum over the next 3 weeks only
 ```
 
-- **Projected PPG:** PPR points per game over the last 3 seasons; weights halve every 17 weeks and **games of the current season count 3x**
+The floor at replacement is per week: a backup is worth the weeks he starts, and nothing (not less) once the starter is back.
+Trades, the finder and power rankings use the rest-of-season numbers.
+
+- **Teammates' absences** (`ff.models.context`): each absent player's share of the team's carries and targets is split among the
+  healthy teammates by their own recent share. Several absences are handled together, weighted each week by the chance that each
+  player is still out, and discounted by how much of the recent history was already played without him (no double counting). At QB
+  a single heir, from the depth chart, takes the job. The card says who is out and how much it moved him.
+- **Experts** (`ff.models.experts`): a curve per position turns the consensus rank into points per week; this week's ranking moves the
+  next game, the rest-of-season one the others. Only rankings published before his game are used. They come out on Fridays, so
+  from Monday to Thursday the last weekly page is ignored and the rest-of-season one may not know the latest news. If they see
+  more than the model for an injured player, his chance of playing goes up, not his points per game.
+- **His own projection:** PPR points per game over the last 3 seasons; weights halve every 17 weeks and **games of the current season count 3x**
   (roles change in the offseason); every game he appeared in counts (dropping low-snap games flattered backups); shrunk toward a role-based prior (the position's fantasy-points-vs-snap-share line, read at his own snap share) instead of one replacement level for everyone. Backtest 2022-2025: MAE 3.46 -> 2.65.
-- **Replacement level:** PPG of the player ranked `teams x (starters + flex share + bench share)` at his position (assumption constants in `ff/league.py`).
+- **Replacement level:** projected PPG (when he plays) of the player ranked `teams x (starters + flex share + bench share)` at his position (assumption constants in `ff/league.py`).
   K and DEF are streamed, so their replacement is ~1.5 x teams deep.
-- **Expected games:** remaining team games (byes handled) x (1 - base miss rate by position/age) minus the expected remaining absence
-  if he is injured now (IR vs routine "Out" are different), or the historical miss rate for Questionable / Doubtful.
+- **P(plays), week by week:** if he is out now, the chance he is still out after 1, 2, 3... games, from every historical absence at least that
+  long (of that injury when the sample allows; on IR, never before 4 games). Otherwise 1 - a miss rate by position/age that
+  builds up from almost 0 this week, and the historical miss rate for Questionable / Doubtful. Sleeper's Out counts as soon as it appears.
 - **Role tiers (unused backups):** a healthy backup with no snaps this season used to be valued as if he played every game
   (a QB2 out-ranked real starters). `ff.models.roles` splits players into tier 0 (played a real share of the snaps this
   season or in the last 3 weeks, OR hurt now / missed time hurt this season), tier 1 (healthy, a few snaps) and tier 2
   (healthy, none). Players with no track record at all (no games in the window, no snaps this year) also go to tier 2, even on IR. Tier 1/2 rank after every tier 0 player, and their expected games are multiplied by how often such
   players really play (2018-2025: relative to a regular player, QB 0.26/0.15, RB 0.31/0.15, WR 0.36/0.19, TE 0.39/0.20;
-  `value.evaluate_play_rates` reproduces it). Tiers start at week 4.
+  `value.evaluate_play_rates` reproduces it). Tiers start at week 4. The discount fades when he inherits a real role or the experts expect him to play.
 - **K and DEF:** kicker points and team-defense points computed from play data with a common default scoring (documented in
-  `ff/features/special.py`; not read from your league), same recency weighting, shrunk toward the average.
+  `ff/features/special.py`; not read from your league), same recency weighting, shrunk hard toward the average because they barely repeat (K k=30, DEF k=60; with the old k=4 the best DEF was a top-40 player).
 - **Context shown next to every player** (context, not part of the projection): this week's opponent and matchup score, the share of
   team rushes + targets over the last 4 games vs. last season, and the teammate he shares touches with (committee backfields).
 - **Ball knowledge:** `data/manual/adjustments.csv` (`gsis_id` or `name`, `ppg_delta`, `note`) for permanent adjustments, and the website
   lets you set your own per-player PPG or per-team offense % on the fly; everything recalculates.
 
-### What the backtests say (and what they do not)
+### Backtest of the whole model
+
+`python -m ff.models.backtest`: for seven as-of weeks a season the model is rebuilt with what was known then, and expected points are
+compared with real ones, zeros included, for everybody worth 4+ points a week (rookies and backups too). *Events* = healthy teammates of a
+player with a real role who was just ruled out. MAE in points per week; 95% intervals of the change vs. "own numbers only".
+
+| | Own numbers only | + teammates out | + experts (final) | Change, 95% interval |
+|---|---|---|---|---|
+| 2020-2025, next 3 weeks, all (12,593) | 4.21 | 4.16 | **3.77** | -0.48 to -0.41 |
+| 2020-2025, next 3 weeks, events (1,705) | 4.17 | 4.05 | **3.78** | -0.49 to -0.28 |
+| 2020-2025, rest of season, all (12,973) | 3.76 | 3.71 | **3.28** | -0.51 to -0.44 |
+| 2020-2025, rest of season, events (1,709) | 3.73 | 3.60 | **3.27** | -0.59 to -0.36 |
+| 2026 (not used for any choice), next 3 weeks, all (1,781) | 4.14 | 4.06 | **3.56** | -0.69 to -0.48 |
+| 2026 (not used for any choice), next 3 weeks, events (264) | 4.32 | 4.13 | **3.69** | -0.89 to -0.39 |
+
+Constants were fitted on seasons up to 2024 and checked on 2025, so the 2020-2025 rows are partly in-sample; the 2026 rows are not.
+
+Honest reading:
+
+- **Most of the gain comes from the experts**, who alone do almost as well overall. The model adds most when a teammate was just hurt
+  and in the middle of the week, when the last ranking is days old.
+- Inherited roles are right on average, not one by one: Taylor Heinicke (2022) and Michael Carter (2025) did more than projected, Adrian Peterson
+  (2021) and Tony Jones (2023) less. In events the final model is about 0.5-0.7 points too low.
+- K and DEF: rest-of-season MAE 1.74 -> 1.68 and 2.14 -> 1.96. Replacement line (2021-2025): RB 7.7 -> 6.3 (players around it really scored 6.4),
+  WR 10.3 -> 9.3 (really 8.4).
+
+Tried and **not** adopted: depth chart order to split RB work (fit RMSE 0.1945 -> 0.1941), a correction by draft round for rookies (no gain in rounds 1-2; the later
+rounds are covered by treating players the experts leave out as unranked), and trusting old rankings less when a role just changed (less bias, no less error).
+
+### Backtest of his own projection
 
 As-of weeks 2 / 4 / 8 / 12, seasons 2022-2025, 4,373 player-windows, target = actual PPG over the rest of the season
 (`experiments/projection_variants.py`; `python -m ff.models.value --evaluate` runs the smaller 4 / 8 / 12 version: corr 0.80, MAE 2.74
@@ -163,7 +208,7 @@ Honest reading: generic statistical adjustments do not add much on top of "weigh
 improved in the offseason, a committee that just formed, a rookie's real role) is exactly what the adjustment boxes are for. The context lines
 show the *facts the data does have* (touch shares, teammates, matchup) so your adjustment is informed.
 
-**Assumptions to challenge:** redraft horizon (rest of this season; no aging curve or future value), flex/bench share constants, default K/DEF scoring,
+**Assumptions to challenge:** "Now" = 3 weeks (`NOW_WEEKS`), redraft horizon (rest of this season; no aging curve or future value), flex/bench share constants, default K/DEF scoring,
 DEF ids assume Sleeper uses team abbreviations (LAR for the Rams), no schedule-strength adjustment (the matchup signal is weak).
 
 ### Ranks and tiers
@@ -236,8 +281,8 @@ Try it: `python -m ff.models.power rosters.json`.
   RUSHING / SACKED / FUMBLE); everyone else gets rushing/receiving/fumble/return columns — a QB's box score is not
   the same stat line as a WR's, so the table changes shape by position rather than forcing every player through the
   same columns. The weekly data is a separate, lazily-fetched file (`site/data/player_weeks.json`, only loaded the
-  first time you open that tab) so it does not slow down the initial page load. The **PROJ** column there is your
-  season-long projection repeated every future week, not a week-specific number — see Known limits.
+  first time you open that tab) so it does not slow down the initial page load. The **PROJ** column there changes
+  with the teammates expected to be out each week, not with the opponent — see Known limits.
 
 ## Trade breakdown
 
@@ -310,9 +355,8 @@ smoke test of the page with a mocked Sleeper API).
 **Known limits:**
 - The league import was confirmed against the live Sleeper API by hand (username and league ID); the automated tests use mocks.
 - The weekly game log (`site/data/player_weeks.json`) only covers the current season, to keep the file a reasonable size (about 2 MB
-  uncompressed for the whole league) — no prior-season game-by-game history. Its **PROJ** column is your season-long projection repeated
-  every future week, not a week-specific, opponent-adjusted number; a real week-by-week projection model (home/away, Vegas lines, etc.) is
-  a separate, bigger model this project does not have. There is also no "value went up/down this week" indicator, since that needs a stored
+  uncompressed for the whole league) — no prior-season game-by-game history. Its **PROJ** column is the projection
+  for that week given who is expected to be out, but not adjusted for the opponent (home/away, Vegas lines, etc.). There is also no "value went up/down this week" indicator, since that needs a stored
   history of past *values* (not just stats), which the static site does not currently keep.
 - No automated feed of outside "ball knowledge" (beat-writer or expert commentary, injury-report nuance not yet reflected in the stats):
   considered scraping specific X/Twitter accounts for this, but decided against building it — X's API for that kind of use is paid, scraping
@@ -355,7 +399,8 @@ python -m ff.features.defense                              # current season/week
 python -m ff.features.defense --season 2025 --week 10 --scoring half
 python -m ff.features.injuries                              # episodes, recovery, player risk
 python -m ff.models.value                                    # player values -> data/processed + site/data JSON
-python -m ff.models.value --evaluate                        # backtest the projection
+python -m ff.models.value --evaluate                        # backtest his own projection
+python -m ff.models.backtest                                # backtest the whole model (about a minute)
 python -m ff.models.power rosters.json                      # rank teams: {"Team": ["sleeper_id", ...]}
 ```
 
@@ -372,7 +417,11 @@ src/ff/
   ingest/              # data download (ff-download CLI)
   features/defense.py  # matchup guide: allowed-per-game ratings by defense
   features/injuries.py # injury episodes, recovery vs. control, player durability
-  models/value.py      # player value: rest-of-season points over replacement
+  models/value.py      # player value: points over replacement, now and rest of season
+  models/context.py    # work inherited from absent teammates, week by week
+  models/experts.py    # expert consensus: rank -> points, blended into the projection
+  models/backtest.py   # backtest of the whole model
+  features/depth.py    # depth charts: who is next in line
   features/special.py  # kicker and team-defense projections
   models/power.py      # lineup-aware team power rankings
   models/trade.py      # trade evaluation: value + power delta for both teams
@@ -380,7 +429,7 @@ src/ff/
   models/season_usage.py # season usage shares (snap/rush/target share, target quality) for the Season stats tab
   ingest/sleeper.py      # Sleeper injury details (body part, notes, news time) for the absence model and player card
   models/stats_charts.py # EPA / CPOE / success-rate tables from pbp for the Stats charts tab
-experiments/           # backtests behind the model defaults (projection variants, injury history)
+experiments/           # backtests behind the model defaults (projection variants, injury history, context and expert fits)
 site/                  # the website (index.html, js/core.js, js/app.js, data/)
 web_tests/             # Node tests for the site (logic + jsdom smoke test)
 tests/                 # pytest (includes JS parity check)

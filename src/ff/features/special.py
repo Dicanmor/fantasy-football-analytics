@@ -73,10 +73,15 @@ def project_special(
     as_of: tuple[int, int],
     half_life: float = 17.0,
     season_boost: float = 3.0,
-    prior_k: float = 4.0,
+    prior_k: float = 30.0,
     window_seasons: int = 3,
 ) -> pl.DataFrame:
-    """Recency-weighted PPG per K / DEF, shrunk toward the average of the group (no evidence = average)."""
+    """Recency-weighted PPG per K / DEF, shrunk toward the average of the group (no evidence = average).
+
+    K and DEF barely repeat: with the old ``prior_k`` of 4 the spread between the best and the worst was several times
+    what it should be (slope of real on projected points: 0.24 for DEF, 0.55 for K; 1 = right). Rest-of-season MAE,
+    fitted on 2023-2024 and confirmed on 2025: DEF 2.14 -> 1.96 with k = 60, K 1.74 -> 1.68 with k = 30.
+    """
     season, week = as_of
     now_t = season * WEEKS + week
     h = games.filter(

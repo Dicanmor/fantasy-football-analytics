@@ -1,19 +1,21 @@
 """Player value model: rest-of-season points over replacement (VORP) for QB / RB / WR / TE.
 
-    value = max(0, (projected PPG - replacement PPG) x expected games played)
+    value = sum over the weeks left of  P(he plays that week) x max(0, PPG that week - replacement PPG)
+    now   = the same sum over the next 3 weeks only
 
 Ingredients
   1. Projected PPG      recency-weighted PPR points per game over the last 3 seasons, shrunk toward the
                         replacement level (a player with no evidence is worth a replacement player), plus an
                         optional manual "ball knowledge" adjustment from ``data/manual/adjustments.csv``.
-  2. Replacement level  PPG of the player ranked ``teams x (starters + bench share)`` at his position among
+                        Each week it is corrected for the teammates who are out (``ff.models.context``) and moved part
+                        of the way to the expert consensus (``ff.models.experts``).
+  2. Replacement level  projected PPG of the player ranked ``teams x (starters + bench share)`` at his position among
                         players currently on a roster. This depends on the league (see ``ff.league``).
-  3. Expected games     remaining team games (byes handled) x (1 - injury-proneness), minus the expected
-                        remaining absence if he is injured right now (from historical injury episodes)
-                        or the historical miss rate for his Questionable/Doubtful status.
+  3. P(plays)           week by week, through week 17: 1 - the chance he is still out (from historical injury
+                        episodes, or the miss rate of his Questionable/Doubtful status) and - injury-proneness.
 
 Everything is computed "as of" a (season, week) using only games played before that week, so the
-projection part can be backtested (``--evaluate``).
+projection part can be backtested (``--evaluate``; the whole model: ``python -m ff.models.backtest``).
 
 Run::
 
@@ -36,6 +38,7 @@ from ff.features.special import SLEEPER_TEAM, dst_games, kicker_games, project_s
 from ff.league import BENCH_SHARE, FLEX_SHARE, KD_DEPTH, POSITIONS, SLOT_ELIGIBLE, League
 from ff.features.depth import depth_ranks
 from ff.models.context import DELTA_SCHEMA, context_deltas, opportunity_games, weekly_out
+from ff.models.experts import STARTER_POINTS, blend, expert_points, load_rankings, ranks_before
 from ff.models.value_common import WEEKS
 
 MATCHUP_FAVORABLE = 67  # matchup score (0-100) at or above this = "Favorable"
@@ -334,13 +337,17 @@ def availability(
 
 
 # --------------------------------------------------------------------------- week by week
-def weekly_plan(players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, str], as_of_week: int) -> pl.DataFrame:
+def weekly_plan(
+    players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, str], as_of_week: int,
+    experts: dict[str, dict[str, float]] | None = None,
+) -> pl.DataFrame:
     """Projected PPG and P(plays) for every remaining team week, with teammates' absences priced in.
 
     Adds ``wk_ppg`` and ``wk_play`` (lists aligned with ``weeks``), ``ctx_ppg`` (average correction over the next
     ``NOW_WEEKS`` weeks), ``ctx_because`` (who he inherits work from) and ``ctx_car`` / ``ctx_tgt`` (extra carries and
     targets per game now). A backup who inherits a real role is no longer an unused backup: his ``tier`` becomes 0 and
-    the ``play_rate`` discount fades, only in the weeks the absence lasts.
+    the ``play_rate`` discount fades, only in the weeks the absence lasts. ``experts`` (see ``ff.models.experts``) then
+    moves the PPG part of the way to the consensus; ``xp_ppg`` is how much, on average over the next weeks.
     """
     from ff.models.context import VOLUME
 
@@ -351,11 +358,12 @@ def weekly_plan(players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, st
     for p in players.select("gsis_id", "weeks", "proj_ppg", "out_curve", "base_miss_rate", "play_rate", "tier").iter_rows(named=True):
         weeks, mine = p["weeks"] or [], by.get(p["gsis_id"], {})
         ppg, play, now, because = [], [], [], []
-        tier = p["tier"]
+        tier, points = p["tier"], (experts or {}).get(p["gsis_id"], {})
         for n, w in enumerate(weeks):
             d = mine.get(w)
             gain = max(d["d_car"], d["d_tgt"], 0.0) if d else 0.0
-            role = min(1.0, gain / ROLE_SHARE)
+            seen = points.get("week" if w == as_of_week else "ros", 0.0) / STARTER_POINTS  # experts expect him to play
+            role = min(1.0, max(gain / ROLE_SHARE, seen))
             rate = p["play_rate"] + (1 - p["play_rate"]) * role
             out = p["out_curve"][n] if n < len(p["out_curve"]) else 0.0
             if d and d["start"] is not None:  # a QB on a team whose starter is hurt: who starts is already settled
@@ -363,15 +371,20 @@ def weekly_plan(players: pl.DataFrame, deltas: pl.DataFrame, names: dict[str, st
             ppg.append(max(0.0, p["proj_ppg"] + (d["d_ppg"] if d else 0.0)))
             miss = p["base_miss_rate"] * MISS_RAMP[min(n, len(MISS_RAMP) - 1)]
             play.append((1 - out) * (1 - miss) * rate)
+            if w < as_of_week + NOW_WEEKS and seen >= 1:
+                tier = 0
             if w < as_of_week + NOW_WEEKS and d:
                 now.append(d)
                 because += [names.get(j, j) for j in d["because"] if names.get(j, j) not in because]
                 if role >= 0.5 if d["start"] is not None else role >= 1:
                     tier = 0
         m = lambda k: sum(x[k] for x in now) / len(now) if now else 0.0  # noqa: E731
-        rows.append((p["gsis_id"], ppg, play, m("d_ppg"), m("d_car") * VOLUME["car"], m("d_tgt") * VOLUME["tgt"], because, tier))
+        moved, play = blend(ppg, play, bool(weeks) and weeks[0] == as_of_week, points) if points else (ppg, play)
+        near = [b - a for w, a, b in zip(weeks, ppg, moved) if w < as_of_week + NOW_WEEKS]
+        ppg = moved
+        rows.append((p["gsis_id"], ppg, play, sum(near) / len(near) if near else 0.0, m("d_ppg"), m("d_car") * VOLUME["car"], m("d_tgt") * VOLUME["tgt"], because, tier))
     return players.drop("tier").join(pl.DataFrame(rows, orient="row", schema={
-        "gsis_id": pl.String, "wk_ppg": pl.List(pl.Float64), "wk_play": pl.List(pl.Float64), "ctx_ppg": pl.Float64,
+        "gsis_id": pl.String, "wk_ppg": pl.List(pl.Float64), "wk_play": pl.List(pl.Float64), "xp_ppg": pl.Float64, "ctx_ppg": pl.Float64,
         "ctx_car": pl.Float64, "ctx_tgt": pl.Float64, "ctx_because": pl.List(pl.String), "tier": pl.Int32,
     }), on="gsis_id", how="left")
 
@@ -486,21 +499,37 @@ def _score(players: pl.DataFrame, as_of_week: int) -> pl.DataFrame:
     ).with_columns(exp_ppg=pl.col("final_ppg") * pl.col("availability"))
 
 
-def _replacement(table: pl.DataFrame, pos: str, league: League) -> tuple[float, list[float]]:
-    vals = table.filter((pl.col("position") == pos) & (pl.col("games") >= 6)).sort("raw_ppg", descending=True)["raw_ppg"]
+def _replacement(table: pl.DataFrame, pos: str, league: League, ppg: str = "proj_ppg") -> tuple[float, list[float]]:
+    """PPG of the player at the league's replacement rank, and the whole pool (so the website can redo it for ITS league).
+
+    The pool holds PROJECTED points, the same number the players are valued with. It used to hold their raw averages,
+    which are more spread out, so the line was too high: in 2021-2025 players around it really scored 6.4 ppg at RB and
+    8.4 at WR, the raw line said 7.7 and 10.3, and the projected one says 6.3 and 9.3."""
+    vals = table.filter((pl.col("position") == pos) & pl.col(ppg).is_not_null())[ppg].sort(descending=True)
     if not len(vals):
         return 0.0, []
     return float(vals[min(league.replacement_rank(pos), len(vals)) - 1]), [round(float(v), 2) for v in vals]
 
 
+def _usable(players: pl.DataFrame) -> pl.DataFrame:
+    """Players you could actually start: a role, and more likely than not to play. ``level`` = PPG when they play."""
+    def level(x: dict) -> float | None:
+        ppg, play = x["wk_ppg"] or [], x["wk_play"] or []
+        return sum(a * b for a, b in zip(ppg, play)) / sum(play) if play and sum(play) / len(play) > 0.5 else None
+
+    return players.with_columns(
+        level=pl.struct("wk_ppg", "wk_play").map_elements(level, return_dtype=pl.Float64, skip_nulls=False)
+    ).filter((pl.col("tier") == 0) & pl.col("level").is_not_null())
+
+
 def build_player_values(
     league: League, as_of: tuple[int, int], tables: dict[str, pl.DataFrame] | None = None,
-    sleeper: pl.DataFrame | None = None, context: bool = True,
+    sleeper: pl.DataFrame | None = None, context: bool = True, experts: bool = True,
 ) -> tuple[pl.DataFrame, dict[str, float], dict[str, list[float]]]:
     """Values for QB/RB/WR/TE plus K and DEF. Returns (players, replacement PPG per position, ppg pools).
 
     ``tables`` (from ``build_all``) can be passed in to avoid recomputing the injury tables. ``context`` = False turns off
-    the teammate correction (every week gets the base projection), which is what the backtest compares against.
+    the teammate correction (every week gets the base projection), which is what the backtest compares against; ``experts`` = False turns off the consensus rankings.
     """
     season, week = as_of
     rw = load_raw("rosters_weekly")
@@ -516,10 +545,7 @@ def build_player_values(
     )
     players = availability(players, tables, injuries, as_of, sleeper)
 
-    # pools of raw PPG (players with >= 6 games) so the website can recompute replacement for ITS league
     pools: dict[str, list[float]] = {}
-    for pos in POSITIONS:
-        pools[pos] = _replacement(players.with_columns(games=pl.col("games")), pos, league)[1]
 
     # ---- kickers and team defenses
     ps = load_raw("player_stats")
@@ -527,7 +553,7 @@ def build_player_values(
     kact = current_roster(rw, as_of, positions=("K",)).with_columns(position=pl.lit("K"))
     kproj = project_special(kicker_games(ps), "gsis_id", kact, as_of)
     teams = pl.DataFrame({"team": sorted(set(schedules.filter(pl.col("season") == season)["home_team"].to_list()))})
-    dproj = project_special(dst_games(load_raw("team_stats"), schedules), "team", teams, as_of).with_columns(
+    dproj = project_special(dst_games(load_raw("team_stats"), schedules), "team", teams, as_of, prior_k=60.0).with_columns(
         gsis_id=pl.col("team"), full_name=pl.col("team") + " D/ST", position=pl.lit("DEF"),
         sleeper_id=pl.col("team").replace(SLEEPER_TEAM), age=pl.lit(None, dtype=pl.Float64),
         status=pl.lit("ACT"), birth_date=pl.lit(None, dtype=pl.Date),
@@ -555,11 +581,21 @@ def build_player_values(
         out = {g: c for g, c in players.select("gsis_id", "out_curve").iter_rows() if max(c) > 0}
         team_weeks = {t: w for t, w in players.select("team", "weeks").unique("team").iter_rows() if w}
         deltas = context_deltas(players, games, out, team_weeks, as_of, depth=depth_ranks(as_of, schedules))
-    players = _score(weekly_plan(players, deltas, dict(rw.select("gsis_id", "full_name").drop_nulls().iter_rows()), week), week)
+    points = {}
+    if experts:
+        ranks = ranks_before(load_rankings(), schedules, players, as_of)
+        points = expert_points(ranks, dict(players.select("gsis_id", "position").iter_rows()))
+    names = dict(rw.select("gsis_id", "full_name").drop_nulls().iter_rows())
+    players = weekly_plan(players, deltas, names, week, points)
+    usable = _usable(players)
+    for pos in POSITIONS:
+        level, pools[pos] = _replacement(usable, pos, league, "level")
+        replacement[pos] = level if pools[pos] else replacement[pos]  # season over: keep the line of past averages
+    players = _score(players.with_columns(replacement_ppg=pl.col("position").replace_strict(replacement, return_dtype=pl.Float64)), week)
     special = special.with_columns(
         wk_ppg=pl.struct("weeks", "proj_ppg").map_elements(lambda x: [x["proj_ppg"]] * len(x["weeks"] or []), return_dtype=pl.List(pl.Float64)),
         wk_play=pl.col("weeks").map_elements(lambda w: [1.0] * len(w), return_dtype=pl.List(pl.Float64)),
-        ctx_ppg=pl.lit(0.0), ctx_car=pl.lit(0.0), ctx_tgt=pl.lit(0.0), ctx_because=pl.lit([], dtype=pl.List(pl.String)),
+        xp_ppg=pl.lit(0.0), ctx_ppg=pl.lit(0.0), ctx_car=pl.lit(0.0), ctx_tgt=pl.lit(0.0), ctx_because=pl.lit([], dtype=pl.List(pl.String)),
     )
     special = _score(special, week).with_columns(tier=pl.lit(0, dtype=pl.Int32))
 
@@ -591,7 +627,7 @@ _OUT_COLS = [
     "gsis_id", "sleeper_id", "full_name", "position", "team", "age", "status", "report_status", "games", "raw_ppg",
     "proj_ppg", "adj_ppg", "final_ppg", "adj_note", "replacement_ppg", "remaining", "absence_now", "base_miss_rate",
     "most_common_injury", "cur_injury", "last_practice", "sl_status", "sl_part", "sl_notes", "sl_news", "exp_games", "availability", "exp_ppg", "vorp", "value", "value_now",
-    "weeks", "wk_ppg", "wk_play", "ctx_ppg", "ctx_car", "ctx_tgt", "ctx_because",
+    "weeks", "wk_ppg", "wk_play", "xp_ppg", "ctx_ppg", "ctx_car", "ctx_tgt", "ctx_because",
     "opp", "mu", "share_now", "share_prev", "mate", "mate_share", "tier",
 ]
 
@@ -639,6 +675,7 @@ def export_site_data(
                 "wk": [[w, r(q + x["adj_ppg"]), r(g)] for w, q, g in zip(x["weeks"] or [], x["wk_ppg"] or [], x["wk_play"] or [])],
                 **({"ctx": {"d": r(x["ctx_ppg"], 1), "car": r(x["ctx_car"], 1), "tgt": r(x["ctx_tgt"], 1), "who": x["ctx_because"]}}
                    if abs(x["ctx_ppg"]) >= 0.5 else {}),  # teammates' absences (or returns) moved his projection
+                **({"xp": r(x["xp_ppg"], 1)} if abs(x["xp_ppg"]) >= 0.5 else {}),  # ...and the expert consensus did this much
                 "status": _status(x),
                 # Whether he practiced in the MOST RECENT practice report (Full/Limited/Did Not Participate) -
                 # for every player, hurt or not. Deliberately NOT a return-date guess (that number was pulled:

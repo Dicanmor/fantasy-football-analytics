@@ -7,8 +7,10 @@ not play. Two horizons: the next 3 weeks ("now") and the rest of the season thro
   all      every rostered QB/RB/WR/TE who was, or was expected to be, worth at least 4 points a week
   events   among them, the healthy teammates of a player with a real role who has just been listed Out / put on IR
 
-    python -m ff.models.backtest                     # seasons 2018-2025
+    python -m ff.models.backtest                     # seasons 2020-2025 (expert rankings start in 2020)
     python -m ff.models.backtest --seasons 2026
+
+Variants: ``own`` = his own numbers only, ``context`` = plus teammates' absences, ``full`` = plus expert rankings.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ WHO = {**_WHO, "pas": ("QB",)}
 REAL_ROLE = {"car": 0.30, "tgt": 0.15, "pas": 0.50}  # share of the team's work that makes an absence an "event"
 TOP = {"QB": 12, "RB": 24, "WR": 24, "TE": 12}
 KEYS = ["gsis_id", "season", "week"]
+VARIANTS = {"own": {"context": False, "experts": False}, "context": {"experts": False}, "full": {}}
 
 
 def fresh_absences(games: pl.DataFrame, injuries: pl.DataFrame, rosters: pl.DataFrame, as_of: tuple[int, int]) -> dict[tuple[str, str], str]:
@@ -49,7 +52,7 @@ def fresh_absences(games: pl.DataFrame, injuries: pl.DataFrame, rosters: pl.Data
 def one_week(as_of: tuple[int, int], variants: dict[str, dict] | None = None) -> pl.DataFrame:
     """Expected and real points per player for one (season, week); one ``<variant>_now`` / ``_ros`` pair per variant."""
     season, week = as_of
-    variants = variants or {"base": {"context": False}, "new": {}}
+    variants = variants or VARIANTS
     tables = build_all(season, as_of)
     d = None
     for name, kw in variants.items():
@@ -64,7 +67,9 @@ def one_week(as_of: tuple[int, int], variants: dict[str, dict] | None = None) ->
         (pl.col("season_type") == "REG") & pl.col("week").is_between(week, LAST_WEEK))
     real = pts.group_by(gsis_id="player_id").agg(
         real_now=pl.col("fantasy_points_ppr").filter(pl.col("week") < week + NOW_WEEKS).sum(), real_ros=pl.col("fantasy_points_ppr").sum())
-    last = int(pts["week"].max() or week)  # a season in progress: only the weeks already played
+    games = load_raw("schedules").filter((pl.col("season") == season) & (pl.col("game_type") == "REG") & (pl.col("week") <= LAST_WEEK))
+    pending = games.filter(pl.col("home_score").is_null())["week"].min()  # a season in progress: only weeks fully played
+    last = LAST_WEEK if pending is None else int(pending) - 1
     if last < min(week + NOW_WEEKS - 1, LAST_WEEK):
         return pl.DataFrame()
     inj, rw = load_raw("injuries", seasons=[season]), load_raw("rosters_weekly", seasons=[season])
@@ -128,10 +133,10 @@ def run(seasons, weeks=AS_OF_WEEKS, fn=one_week) -> pl.DataFrame:
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Backtest the player values (expected points vs real points).")
-    p.add_argument("--seasons", type=int, nargs="+", default=list(range(2018, 2026)))
+    p.add_argument("--seasons", type=int, nargs="+", default=list(range(2020, 2026)))
     a = p.parse_args(argv)
     pl.Config.set_tbl_cols(20), pl.Config.set_tbl_width_chars(200), pl.Config.set_float_precision(3)
-    print(summarize(run(a.seasons), ["base", "new"], "base"))
+    print(summarize(run(a.seasons), list(VARIANTS), "own"))
 
 
 if __name__ == "__main__":

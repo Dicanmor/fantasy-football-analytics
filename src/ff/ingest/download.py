@@ -43,7 +43,15 @@ class Dataset:
 # Which datasets feed which feature:
 #   pbp, player_stats, schedules -> matchup guide (yards / fantasy points allowed by defenses)
 #   injuries, snap_counts, rosters_weekly, players -> injury history, age, return-to-workload
-#   ff_opportunity, ff_playerids -> player value / power rankings / ID mapping
+#   ff_opportunity, ff_playerids, ff_rankings -> player value / power rankings / ID mapping
+def _rankings() -> pl.DataFrame:
+    """Every weekly scrape of the expert rankings (40 MB, all kinds of pages): keep only the pages the model reads."""
+    from ff.models.experts import PAGES
+
+    pages = [p for kind in PAGES.values() for p in kind.values()]
+    return nfl.load_ff_rankings("all").filter(pl.col("fp_page").is_in(pages))
+
+
 DATASETS: dict[str, Dataset] = {
     d.name: d
     for d in [
@@ -62,6 +70,7 @@ DATASETS: dict[str, Dataset] = {
         Dataset("depth_charts", nfl.load_depth_charts, default_start=2018),  # who is next in line when the QB is out
         Dataset("players", nfl.load_players, seasonal=False),
         Dataset("ff_playerids", nfl.load_ff_playerids, seasonal=False),
+        Dataset("ff_rankings", _rankings, seasonal=False),  # expert consensus (FantasyPros via DynastyProcess)
         Dataset("teams", nfl.load_teams, seasonal=False),
     ]
 }
@@ -77,7 +86,11 @@ def flat_path(name: str) -> Path:
 
 def download_dataset(ds: Dataset, start: int | None, end: int, current: int, refresh: bool) -> None:
     if not ds.seasonal:
-        df = ds.loader()
+        try:
+            df = ds.loader()
+        except Exception as exc:  # keep the copy from the last run, if any; the model knows how to do without rankings
+            log.warning("%-15s failed: %s", ds.name, exc)
+            return
         flat_path(ds.name).parent.mkdir(parents=True, exist_ok=True)
         df.write_parquet(flat_path(ds.name))
         log.info("%-15s %s rows", ds.name, f"{df.height:,}")

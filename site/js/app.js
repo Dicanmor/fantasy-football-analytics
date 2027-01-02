@@ -204,13 +204,14 @@
         el("div", { class: "stat" }, el("span", { class: "muted small", text: "Value" }), el("b", { text: fmt(p.value, 0) + " pts" }), el("span", { class: "muted small", text: "over replacement" })),
         el("div", { class: "stat", title: NOW_TITLE }, el("span", { class: "muted small", text: "Value now" }), el("b", { text: fmt(p.now, 0) + " pts" }), el("span", { class: "muted small", text: "next 3 weeks" }))),
       contextText(p) ? el("p", { class: "ctx strong", text: contextText(p) }) : null,
+      p.xp ? el("p", { class: "ctx", text: `Expert consensus: ${signed(p.xp)} ppg over what his own numbers say (next 3 weeks)` }) : null,
       roleText(p) ? el("p", { class: "ctx", text: roleText(p) }) : null,
       el("p", { class: "ctx", text: practiceText(p) }),
       injuryText(p) ? el("p", { class: "ctx", text: injuryText(p) }) : null,
       sampleText(p) ? el("p", { class: "ctx", text: sampleText(p) }) : null,
       nearReplacement(p) ? el("p", { class: "ctx", text: replText(p) }) : null,
       p.opp ? el("p", { class: "ctx", text: `This week: vs ${p.opp}, matchup score ${p.mu}/100 for ${p.pos}s (100 = easiest defense)` }) : null,
-      el("p", { class: "muted small", text: "PPG is a recency-weighted average of his own games (current season weighted heaviest), corrected for teammates who are out or coming back." }));
+      el("p", { class: "muted small", text: "PPG is a recency-weighted average of his own games (current season weighted heaviest), corrected for teammates who are out or coming back and moved part of the way to the expert consensus." }));
   }
   async function openPlayerCard(id, tab = "summary") {
     const p = state.values[id];

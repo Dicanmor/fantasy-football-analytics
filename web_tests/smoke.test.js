@@ -90,7 +90,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   assert.strictEqual(rows.length, 4);
   assert.ok(d.querySelector("#tab-power tr.me"), "my team highlighted");
   assert.ok(!d.querySelector("#tab-power").innerHTML.includes("<b>Three</b>"), "team names are not injected as HTML");
-  const powers = rows.map((r) => Number(r.children[2].textContent));
+  const powers = rows.map((r) => Number(r.children[4].textContent));
   assert.deepStrictEqual(powers, [...powers].sort((a, b) => b - a), "ranked by power, descending");
   assert.strictEqual(d.querySelectorAll("#warnings li").length, 0, "PPR + FLEX league: no warnings");
 
@@ -114,26 +114,26 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   click(w, giveBtns[0]);
   click(w, getBtns[0]);
   const result = d.querySelector("#trade-result").textContent;
-  assert.match(result, /Effect on each lineup/);
-  assert.match(result, /Context/);
-  assert.match(result, /Your team.s ranking in the league/);
+  assert.match(result, /Points a week/);
+  assert.match(d.querySelector("#trade-result .answer").firstElementChild.textContent, /accept|decline|toss up|lineup/i, "the answer comes first");
+  assert.match(result, /Your rank in the league/);
   assert.ok(d.querySelector(".rank-table"), "League/position rank table renders");
   assert.ok(d.querySelectorAll(".rank-table tbody tr").length >= 6, "one row per group plus League");
   assert.match(result, /availability/);
   assert.match(result, /Role:/);
   // breakdown card: collapsible rows with a YOU / THEM / EVEN badge, the take and what flips the call
   await tick(60);
-  const bdRows = d.querySelectorAll("#trade-result .breakdown details.bd-row");
+  const bdRows = d.querySelectorAll("#trade-result .angle");
   assert.ok(bdRows.length >= 3, "breakdown has several rows (best asset, ROS, position impact, lineup...)");
-  assert.ok([...d.querySelectorAll("#trade-result .bd-badge")].every((b) => ["YOU", "THEM", "EVEN"].includes(b.textContent)));
-  assert.match(d.querySelector("#trade-result .bd-take").textContent, /Take/);
+  assert.ok([...d.querySelectorAll("#trade-result .angle .edge")].every((b) => ["Favors you", "Favors them", "Even"].includes(b.textContent)));
+  assert.match(d.querySelector("#trade-bar").textContent, /points a week/);
 
   // user adjustment changes the value (ball knowledge) and persists in localStorage
   const giveId = Object.keys(data.players).find((id) => data.players[id].name === d.querySelector("#give-chips .chip").textContent.split(" (")[0]);
-  const before = d.querySelector("#trade-result .stat b").textContent;
+  const before = d.querySelector("#trade-result .give-value").textContent;
   const adjInput = d.querySelector("#trade-result input.adj");
   change(w, adjInput, "-6");
-  assert.notStrictEqual(d.querySelector("#trade-result .stat b").textContent, before, "adjusting the player recalculates the trade");
+  assert.notStrictEqual(d.querySelector("#trade-result .give-value").textContent, before, "adjusting the player recalculates the trade");
   assert.strictEqual(JSON.parse(w.localStorage.getItem("ff_adj_v1")).players[giveId], -6);
 
   // free-mode search adds a player not on the roster -> graceful message
@@ -153,7 +153,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   const applyBtn = () => [...d.querySelectorAll("#trade-result button")].find((b) => b.textContent === "Apply this trade to the simulation");
   assert.ok(applyBtn(), "an apply button appears once give/get are picked");
   click(w, applyBtn());
-  assert.match(d.querySelector("#trade-result").textContent, /1 trade\(s\) applied/);
+  assert.match(d.querySelector("#trade-result").textContent, /1 trade applied/);
   assert.strictEqual(d.querySelectorAll("#give-chips .chip").length, 0, "the trade slots clear after applying");
   // switch to a THIRD team and apply a second trade, chained on top of the first
   const partnerSel = d.querySelector("#partner-select");
@@ -163,7 +163,7 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   click(w, d.querySelector("#get-roster button"));
   if (applyBtn()) {
     click(w, applyBtn());
-    assert.match(d.querySelector("#trade-result").textContent, /2 trade\(s\) applied/);
+    assert.match(d.querySelector("#trade-result").textContent, /2 trades applied/);
   }
   click(w, [...d.querySelectorAll("#trade-result button")].find((b) => b.textContent === "End simulation"));
   assert.ok(!d.querySelector("#me-select").disabled, "'you' unlocks once the simulation ends");
@@ -172,14 +172,13 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   // trade finder
   click(w, d.querySelector('.subnav a[data-tab="finder"]'));
   assert.ok(d.querySelectorAll("#finder-needs .need").length >= 5, "needs by lineup group");
-  click(w, d.querySelector("#finder-run"));
   const found = d.querySelector("#finder-results").textContent;
-  assert.match(found, /Suggested trades|No trades found/);
-  const open1 = d.querySelector("#finder-results button.primary");
+  assert.match(found, /Trades that help you|No trades found/);
+  const open1 = d.querySelector("#finder-results .offer > button");
   if (open1) {
     click(w, open1);
     assert.ok(!d.querySelector("#tab-trade").classList.contains("hidden"), "finder proposal opens in the calculator");
-    assert.match(d.querySelector("#trade-result").textContent, /Effect on each lineup/);
+    assert.match(d.querySelector("#trade-result").textContent, /Points a week/);
   }
 
   // team-level adjustment
@@ -259,13 +258,18 @@ const change = (w, n, v) => { n.value = v; n.dispatchEvent(new w.Event("change",
   click(w, d.querySelector('.subnav a[data-tab="charts"]'));
   await tick(60);
   assert.ok(!d.querySelector("#tab-charts").classList.contains("hidden"));
-  const kinds = [...d.querySelectorAll("#chart-kind button")];
-  assert.strictEqual(kinds.length, 14, "14 chart kinds (QB, RB, 5 WR, 5 TE, team offense and defense)");
-  for (let i = 0; i < kinds.length; i++) {
-    click(w, [...d.querySelectorAll("#chart-kind button")][i]);
-    await tick(30);
-    assert.ok(d.querySelector("#chart-box svg") || /No chart data/.test(d.querySelector("#chart-note").textContent), "chart " + i + " renders or explains why not");
+  let charts = 0;
+  for (const g of ["QB", "RB", "WR", "TE", "Teams"]) {
+    click(w, [...d.querySelectorAll("#chart-group button")].find((b) => b.textContent === g));
+    await tick(20);
+    for (const k of [...d.querySelectorAll("#chart-kind option")].map((o) => o.value)) {
+      change(w, d.querySelector("#chart-kind"), k);
+      await tick(20);
+      charts++;
+      assert.ok(d.querySelector("#chart-box svg") || /No chart data/.test(d.querySelector("#chart-note").textContent), k + " renders or explains why not");
+    }
   }
+  assert.strictEqual(charts, 14, "14 charts (QB, RB, 5 WR, 5 TE, team offense and defense)");
   assert.deepStrictEqual(errors, [], "charts tab did not throw: " + errors.join("; "));
 
   // ROS tab: the four views render a bar per team (or explain why not) without throwing

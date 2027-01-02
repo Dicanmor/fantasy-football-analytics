@@ -94,7 +94,7 @@ them: ACL or Achilles on IR counts as out for the rest of the season (an assumpt
 and an IR player the NFL report could not label gets the history-based estimate for his Sleeper body part. If Sleeper
 cannot be reached the previous file is used, or the pipeline runs without it.
 
-### ROS tab (rest-of-season schedule)
+### Schedule left (League > Schedule)
 
 `ff.models.ros` -> `site/data/ros.json`, five views of "how hard is the schedule each team still has to play":
 
@@ -278,29 +278,27 @@ Try it: `python -m ff.models.power rosters.json`.
 - **Finder:** ranks your lineup groups (QB, RB, WR, TE, FLEX, K, DEF) against the league, then searches 1-for-1 and
   2-for-1 trades (you give two, get one) with every other team. A proposal must improve your lineup by >= 0.5 PPG,
   not hurt the partner's by more than 0.3 and keep values within about +/-12% for you; proposals that also improve
-  the partner are marked win-win. Each card shows the same color-coded chips and opens straight into the trade
-  calculator's full comparison ("Ver comparativo"). You can restrict it to positions. It runs in ~0.1 s in the
+  the partner are marked as helping both teams, and each one opens in the calculator ("Check this trade"). It runs by
+  itself when you open Find trades, and you can restrict it to positions. It runs in ~0.1 s in the
   browser for a 12-team league.
-- **Player card:** click any player's name anywhere on the site for a card with two tabs — **Resumen** (projection,
-  rank/tier badges, matchup, role) and **Semana a semana** (his game log for the current season, one row per week,
-  future weeks show the opponent only). QBs get passing-shaped columns (FANTASY / PASS: att, cmp, yd, td, int /
-  RUSHING / SACKED / FUMBLE); everyone else gets rushing/receiving/fumble/return columns — a QB's box score is not
-  the same stat line as a WR's, so the table changes shape by position rather than forcing every player through the
-  same columns. The weekly data is a separate, lazily-fetched file (`site/data/player_weeks.json`, only loaded the
-  first time you open that tab) so it does not slow down the initial page load. The **PROJ** column there changes
-  with the teammates expected to be out each week, not with the opponent — see Known limits.
+- **Player panel:** click any player's name, or search for him from any page, to open a side panel with his own URL: projection, rank this
+  week and for the rest of the season, the reasons behind the projection, points by week, your adjustment and the full game log. QBs get
+  passing columns; everyone else gets rushing/receiving/fumble/return columns. The weekly data is a separate file
+  (`site/data/player_weeks.json`), loaded the first time a panel opens. **PROJ** changes with the teammates expected to be out each week,
+  not with the opponent (see Known limits).
 
 ## Trade breakdown
 
-Under the trade calculator's value verdict there is a "Breakdown" panel. It is built from templates over the site's own numbers (no LLM) and never changes the value verdict.
+The trade calculator answers first and explains below. It is built from templates over the site's own numbers (no LLM) and never changes them.
 
-- Best asset, ROS schedule (from `ros.json`, incl. playoff weeks 15-17 via `def`), Weekly range (this season's weekly log, needs 3+ played games), Position impact (league ranks before/after), Your lineup, Bye weeks.
-- Each row says who has the edge (YOU / THEM / EVEN); the Take paragraph adds "the call flips if ..." (the projection at which the top player's value gap closes).
+- The headline is the value call, corrected by your lineup: a fair trade that costs your starters points reads "Fair, but it hurts your lineup" (`FF.tradeHeadline`).
+- "Every angle" covers best player, schedule left (from `ros.json`, incl. playoff weeks 15-17 via `def`), week-to-week scores (needs 3+ played games), rank by position before and after, your lineup and bye weeks, each with who it favors.
+- It also says when the value side flips: the projection at which the top player's value gap closes.
 - Weekly range and Bye weeks depend on `player_weeks.json`.
 
 ## Stats charts
 
-A chart tab in the style of RBSDM, but computed here: `pbp` already carries nflfastR's `epa`, `cpoe` and `success`
+League > Charts, in the style of RBSDM, but computed here: `pbp` already carries nflfastR's `epa`, `cpoe` and `success`
 columns (the same ones RBSDM plots), so nothing is scraped from any other site. `ff.models.stats_charts` aggregates
 them for the current regular season (through the last completed week) into `site/data/stats_charts.json`; the page
 draws the scatters in plain SVG (layout math in `core.js`, unit-tested). QB: EPA/dropback vs CPOE; RB: EPA/rush vs
@@ -312,7 +310,7 @@ target stand in for them. Every chart has tinted quadrants with corner labels an
 
 ## Season stats
 
-Its own tab: pick a team, pick a position, see how touches and targets are actually split this season
+League > Touches: pick a team, pick a position, see how touches and targets are actually split this season
 (`ff/models/season_usage.py`, exported to `site/data/team_usage.json`). RB/FB: games, snap share, rush attempt
 share, target share (all as % of the *team's* season total). WR/TE: games, snap share, target share, plus target
 *quality* — catchable target share, ADOT, air yards share, end-zone target share, and 3rd/4th-down target share
@@ -334,9 +332,14 @@ before shipping — catchable/EZ/3rd-4th-down shares landed in the same range.
 
 ## Website
 
-Static site in `site/` (plain HTML/CSS/JS, no build step). Tabs: **Power rankings** (click a team for its lineup with slots, bench, IR, taxi and
-matchup badges), **Trade calculator**, **Trade finder**, **Player values** (sortable, with matchup, role and an adjustment column), **Season stats**
-(team + position usage shares).
+Static site in `site/` (plain HTML/CSS/JS, no build step; the font, Archivo, is served from `site/fonts` under the OFL). Four sections, each with its own URL:
+
+- **My team** (`#/team`): best lineup for this week, players to check before kickoff, your rank at each position and backups moving up. Without a league it shows the form to connect one and who is moving up.
+- **Trades** (`#/trades`, `#/trades/finder`): check a trade, or find trades that help you.
+- **Players** (`#/players`): one ranking, for this week or the rest of the season. `?player=<Sleeper id>` opens a player on any page.
+- **League** (`#/league`, `/schedule`, `/touches`, `/charts`): power rankings, schedule left, usage and efficiency charts.
+
+Your Sleeper username and league are remembered in the browser only. Position colours are fixed across the site and checked for colour-blind separation.
 
 Matchup labels: score 0-100 = where the opponent ranks among the 32 defenses in fantasy points allowed to that position (100 = easiest).
 Favorable >= 67, Tough <= 33, Medium in between (`MATCHUP_FAVORABLE` / `MATCHUP_TOUGH` in `ff/models/value.py`). Backtests showed only a weak link

@@ -57,38 +57,39 @@
       <div class="page-head"><h1>Trades</h1></div>
       <nav class="subnav" aria-label="Trades"><a href="#/trades" data-tab="trade">Check a trade</a><a href="#/trades/finder" data-tab="finder">Find trades</a></nav>
     <section id="tab-trade" class="tab hidden">
-      <div class="card">
-        <p class="muted small">Add players by name (works without Sleeper), or pick teams from your league to see how the trade changes <em>both</em> lineups.</p>
-        <div class="row hidden" id="trade-teams">
-          <label>Your team <select id="me-select"></select></label>
-          <label>Trade partner <select id="partner-select"></select></label>
-        </div>
-        <datalist id="player-options"></datalist>
-        <div class="two-col">
-          <div class="side">
-            <h3>You give</h3>
-            <input id="give-input" list="player-options" placeholder="Search a player…" autocomplete="off">
-            <div class="chips" id="give-chips"></div>
-            <div class="roster" id="give-roster"></div>
+      <div class="trade-grid">
+        <div class="card" id="trade-pick">
+          <p class="muted" id="trade-hint"></p>
+          <div class="row hidden" id="trade-teams">
+            <label>Your team <select id="me-select"></select></label>
+            <label>Trade partner <select id="partner-select"></select></label>
           </div>
-          <div class="side">
-            <h3>You get</h3>
-            <input id="get-input" list="player-options" placeholder="Search a player…" autocomplete="off">
-            <div class="chips" id="get-chips"></div>
-            <div class="roster" id="get-roster"></div>
+          <datalist id="player-options"></datalist>
+          <div class="two-col">
+            <div class="side">
+              <h2>You give</h2>
+              <input id="give-input" list="player-options" aria-label="Add a player you give" placeholder="Add a player" autocomplete="off">
+              <div class="chips" id="give-chips"></div>
+              <div class="roster" id="give-roster"></div>
+            </div>
+            <div class="side">
+              <h2>You get</h2>
+              <input id="get-input" list="player-options" aria-label="Add a player you get" placeholder="Add a player" autocomplete="off">
+              <div class="chips" id="get-chips"></div>
+              <div class="roster" id="get-roster"></div>
+            </div>
           </div>
         </div>
+        <div id="trade-result" tabindex="-1"></div>
       </div>
-      <div id="trade-result"></div>
+      <div id="trade-bar" class="trade-bar hidden"></div>
     </section>
 
     <section id="tab-finder" class="tab hidden">
       <div class="card">
-        <p class="muted small">Finds trades that fix the weakest spots of your lineup without gutting the other team. Needs a connected league.</p>
         <div class="row">
           <label>Your team <select id="finder-team"></select></label>
-          <div><span class="muted small">Only look for (optional)</span><div class="pills" id="finder-focus"></div></div>
-          <button id="finder-run" class="primary">Find trades</button>
+          <div><span class="muted small">Looking for</span><div class="pills" id="finder-focus"></div></div>
         </div>
         <div id="finder-needs"></div>
       </div>
@@ -129,43 +130,47 @@
 
     <section id="page-league" class="page hidden">
       <div class="page-head"><h1>League</h1></div>
-      <nav class="subnav" aria-label="League"><a href="#/league" data-tab="power">Power rankings</a><a href="#/league/schedule" data-tab="ros">Schedule left</a><a href="#/league/touches" data-tab="usage">Touches and targets</a><a href="#/league/charts" data-tab="charts">Charts</a></nav>
+      <nav class="subnav" aria-label="League"><a href="#/league" data-tab="power">Rankings</a><a href="#/league/schedule" data-tab="ros">Schedule</a><a href="#/league/touches" data-tab="usage">Touches</a><a href="#/league/charts" data-tab="charts">Charts</a></nav>
       <section id="tab-power" class="tab"></section>
     <section id="tab-ros" class="tab hidden">
       <div class="card">
-        <p class="muted small">How hard is the schedule each team still has to play? Pick a view; the dashed line is the league average.</p>
-        <div id="ros-kind" class="chart-groups"></div>
-        <h3 id="ros-title" class="chart-title"></h3>
-        <p class="muted small" id="ros-sub"></p>
+        <h2 id="ros-title"></h2>
+        <div id="ros-kind" class="toolbar"></div>
+        <p class="muted" id="ros-sub"></p>
         <div id="ros-box" class="chart-box"></div>
-        <p class="muted small" id="ros-note"></p>
+        <details class="more"><summary>Where this comes from</summary><p id="ros-note"></p></details>
       </div>
     </section>
 
     <section id="tab-usage" class="tab hidden">
       <div class="card">
-        <p class="muted small">How touches and targets are actually split on a team, this season. Pick a team and a position.</p>
-        <div class="row">
+        <h2>Who gets the ball</h2>
+        <div class="toolbar">
           <label>Team <select id="usage-team"></select></label>
           <div class="pills" id="usage-pos"></div>
         </div>
-        <div class="table-wrap"><table id="usage-table"></table></div>
+        <div class="table-wrap"><table id="usage-table" class="pin-first"></table></div>
         <p class="muted small" id="usage-note"></p>
       </div>
     </section>
 
     <section id="tab-charts" class="tab hidden">
       <div class="card">
-        <p class="muted small">How efficient are players and teams this season? Built from nflverse play-by-play. Hover a dot for the numbers.</p>
-        <div class="row">
-          <div id="chart-kind" class="chart-groups"></div>
-          <label id="chart-min-wrap"><span>Minimum <span id="chart-min-unit"></span>: <b id="chart-min-val"></b></span>
-            <input type="range" id="chart-min" min="0" max="100" value="0"></label>
+        <div class="toolbar">
+          <div class="pills" id="chart-group"></div>
+          <label id="chart-kind-wrap">Compare <select id="chart-kind"></select></label>
         </div>
-        <h3 id="chart-title" class="chart-title"></h3>
+        <h2 id="chart-title"></h2>
+        <p class="muted" id="chart-note"></p>
         <div id="chart-box" class="chart-box"></div>
-        <p class="muted small" id="chart-note"></p>
-        <p class="muted small"><b>EPA</b> = Expected Points Added: how many points a play adds compared with what an average team would score from that situation. <b>CPOE</b> = Completion % Over Expected: completion rate compared with what the throw's difficulty predicts. <b>Success rate</b> = share of plays that kept the offense on schedule.</p>
+        <label id="chart-min-wrap"><span>Minimum <span id="chart-min-unit"></span>: <b id="chart-min-val"></b></span>
+          <input type="range" id="chart-min" min="0" max="100" value="0"></label>
+        <details class="more"><summary>What these stats mean</summary>
+          <p><b>EPA</b> (expected points added): how many points a play adds compared with what an average team would score from that situation.</p>
+          <p><b>CPOE</b> (completion % over expected): completion rate compared with what the difficulty of the throws predicts.</p>
+          <p><b>Success rate</b>: share of plays that kept the offense on schedule.</p>
+          <p>Dotted lines are the average of the players shown. The solid line is the overall trend. Data from nflverse play-by-play.</p>
+        </details>
       </div>
     </section>
     </section>

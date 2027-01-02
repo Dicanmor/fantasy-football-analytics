@@ -227,6 +227,15 @@ assert.deepStrictEqual(FF.searchPlayers({ a: p("RB", 10, 1, "Jahmyr Gibbs"), b: 
   assert.deepStrictEqual(r.bench.map((p) => p.id).sort(), ["r1", "r4", "w"]);
 }
 
+// ---- tradeHeadline: a fair trade that wrecks the lineup must not read as a toss up
+assert.deepStrictEqual(FF.tradeHeadline("Toss up", 0, -8.6), { text: "Fair, but it hurts your lineup", tone: "bad" });
+assert.strictEqual(FF.tradeHeadline("Toss up", 0.05, 2).tone, "good");
+assert.deepStrictEqual(FF.tradeHeadline("Toss up", 0, 0.3), { text: "Toss up", tone: "even" });
+assert.strictEqual(FF.tradeHeadline("Lean accept", 0.2, 1).text, "Lean accept");
+assert.deepStrictEqual(FF.tradeHeadline("Strong accept", 0.4, -3), { text: "More value, weaker lineup", tone: "even" });
+assert.strictEqual(FF.tradeHeadline("Decline", -0.4, 3).text, "Better lineup, less value");
+assert.deepStrictEqual(FF.tradeHeadline("Decline", -0.4, null), { text: "Decline", tone: "bad" });
+
 console.log("core.test.js: all checks passed");
 })().catch((e) => { console.error(e); process.exit(1); });
 

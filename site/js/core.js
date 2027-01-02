@@ -549,6 +549,16 @@
   /* Plain-language breakdown of a trade from MY side: "get" is incoming (YOU), "give" is outgoing (THEM). Every sentence is built
    * from numbers the site already has (values, ranks, ROS schedule, weekly log, lineup change); nothing is invented.
    * input: {give, get, values, ranks, ros, weeks, full, rankBefore, rankAfter, repl}. ros/weeks/full/rank* may be null. */
+  /* The answer shown on top: the value call, corrected by what the trade does to MY lineup (points a week) when both rosters are known. */
+  function tradeHeadline(label, fairness, deltaPower) {
+    const tone = fairness > 0.1 ? "good" : fairness < -0.1 ? "bad" : "even";
+    if (deltaPower === null || deltaPower === undefined || Math.abs(deltaPower) <= 0.5) return { text: label, tone };
+    const helps = deltaPower > 0;
+    if (tone === "even") return helps ? { text: "Fair, and it helps your lineup", tone: "good" } : { text: "Fair, but it hurts your lineup", tone: "bad" };
+    if ((tone === "good") === helps) return { text: label, tone };
+    return { text: helps ? "Better lineup, less value" : "More value, weaker lineup", tone: "even" };
+  }
+
   function tradeBreakdown({ give, get, values, ranks, ros, weeks, full, rankBefore, rankAfter, repl }) {
     const P = (ids) => ids.filter((i) => values[i]).map((i) => ({ id: i, ...values[i], rank: ranks && ranks[i] ? ranks[i].pos : null }));
     const inc = P(get), out = P(give);
@@ -671,6 +681,6 @@
     replacementRank, replacementLevels, valuesForLeague, pAtLeast, teamPower, weekLineup, powerRankings, slotLabels,
     evaluateValue, evaluateTrade, verdictFor, teamNeeds, findTrades, matchupLabel, parseLeague, buildTeams,
     searchPlayers, createSleeper, SleeperError, FAIR_TOLERANCE, computeRanks, computeNowRanks, computeTiers, posLabel, applyTrade, leagueRanks,
-    niceTicks, axisRange, linearFit, scatterLayout, barLayout, tradeBreakdown, flipPoint, weeklyRange, ordinal,
+    niceTicks, axisRange, linearFit, scatterLayout, barLayout, tradeHeadline, tradeBreakdown, flipPoint, weeklyRange, ordinal,
   };
 });
